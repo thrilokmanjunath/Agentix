@@ -11,7 +11,7 @@ async function requireAdmin() {
   }
   // @ts-expect-error role is added to the session in auth.config.ts
   const role = String(session.user.role || '').toUpperCase();
-  if (role !== "ADMIN" && process.env.ENABLE_DEMO_LOGIN !== "true") {
+  if (role !== "ADMIN") {
     return { error: NextResponse.json({ error: "Admin access required" }, { status: 403 }) };
   }
   return { userId: session.user.id as string };

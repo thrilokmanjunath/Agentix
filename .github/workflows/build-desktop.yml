@@ -18,6 +18,7 @@ permissions:
 jobs:
   build-desktop:
     name: Build Desktop (${{ matrix.platform.name }})
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -25,18 +26,15 @@ jobs:
           - name: macOS ARM64 (Apple Silicon)
             os: macos-latest
             target: aarch64-apple-darwin
-            sidecar_ext: ""
-            bundle_ext: "*.dmg"
+            arch_label: arm64
           - name: macOS Intel (x86_64)
-            os: macos-13
+            os: macos-15-intel
             target: x86_64-apple-darwin
-            sidecar_ext: ""
-            bundle_ext: "*.dmg"
+            arch_label: x64
           - name: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            sidecar_ext: ".exe"
-            bundle_ext: "*.msi"
+            arch_label: x64
 
     runs-on: ${{ matrix.platform.os }}
 
@@ -71,6 +69,9 @@ jobs:
         run: |
           chmod +x packaging/pyinstaller/build_backend.sh
           ./packaging/pyinstaller/build_backend.sh
+          # Sign sidecar ahead of Tauri bundling
+          SIDECAR="desktop/src-tauri/bin/agentix-backend-${{ matrix.platform.target }}"
+          codesign --force --options runtime --entitlements packaging/macos/entitlements.plist -s - "$SIDECAR"
 
       - name: Build Python Sidecar (Windows)
         if: runner.os == 'Windows'
@@ -90,28 +91,90 @@ jobs:
         run: |
           cd desktop
           npm install
-          npx tauri build
+          npx tauri build --target ${{ matrix.platform.target }}
           cd ..
+
+      - name: Sign & Package macOS Application Bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          VERSION=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+          APP_PATH=$(find "desktop/src-tauri/target/${{ matrix.platform.target }}/release/bundle/macos" -name "*.app" -maxdepth 1 2>/dev/null | head -n 1 || true)
+          if [ -z "$APP_PATH" ]; then
+            APP_PATH=$(find desktop/src-tauri/target/release/bundle/macos -name "*.app" -maxdepth 1 2>/dev/null | head -n 1 || true)
+          fi
+
+          SIGN_ID="-"
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "Importing Apple Developer ID certificate into temporary keychain..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+            KEYCHAIN_PASS=$(openssl rand -base64 24)
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            SIGN_ID="$APPLE_SIGNING_IDENTITY"
+          fi
+
+          if [ -d "$APP_PATH" ]; then
+            echo "Sealing and signing $APP_PATH (identity=$SIGN_ID)..."
+            find "$APP_PATH/Contents/MacOS" -type f -perm -111 -exec codesign --force --options runtime --timestamp=none --entitlements packaging/macos/entitlements.plist -s "$SIGN_ID" {} \;
+            codesign --force --deep --options runtime --timestamp=none --entitlements packaging/macos/entitlements.plist -s "$SIGN_ID" "$APP_PATH"
+            codesign --verify --deep --strict --verbose=4 "$APP_PATH"
+
+            mkdir -p release-artifacts
+            OUT_DMG="release-artifacts/Agentix-${VERSION}-${{ matrix.platform.arch_label }}.dmg"
+            rm -rf /tmp/agentix-dmg-staging && mkdir -p /tmp/agentix-dmg-staging
+            cp -R "$APP_PATH" /tmp/agentix-dmg-staging/
+            ln -s /Applications /tmp/agentix-dmg-staging/Applications
+            hdiutil create -volname "Agentix" -srcfolder /tmp/agentix-dmg-staging -ov -format UDZO "$OUT_DMG"
+            codesign --force --timestamp=none -s "$SIGN_ID" "$OUT_DMG"
+            rm -rf /tmp/agentix-dmg-staging
+
+            if [ "$SIGN_ID" != "-" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+              xcrun notarytool submit "$OUT_DMG" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+              xcrun stapler staple "$OUT_DMG"
+            fi
+          fi
 
       - name: Generate Checksums (macOS)
         if: runner.os == 'macOS'
         shell: bash
         run: |
           mkdir -p release-artifacts
-          find desktop/src-tauri/target/release/bundle -type f -name "*.dmg" -exec cp {} release-artifacts/ \;
+          cp -f frontend/public/downloads/agentix_connector.py release-artifacts/agentix_connector.py || true
+          cp -f frontend/public/downloads/Agentix-Connector.bat release-artifacts/Agentix-Connector.bat || true
           cd release-artifacts
-          shasum -a 256 * > SHA256SUMS.txt || true
-          cat SHA256SUMS.txt || true
+          shasum -a 256 *.dmg > SHA256SUMS-${{ matrix.platform.arch_label }}.txt || true
+          cat SHA256SUMS-${{ matrix.platform.arch_label }}.txt || true
 
-      - name: Generate Checksums (Windows)
+      - name: Package & Checksum (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          VERSION=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
           mkdir -p release-artifacts
-          find desktop/src-tauri/target/release/bundle -type f \( -name "*.msi" -o -name "*.exe" \) -exec cp {} release-artifacts/ \;
+          MSI_FILE=$(find desktop/src-tauri/target -type f -name "*.msi" | head -n 1)
+          EXE_FILE=$(find desktop/src-tauri/target -type f -name "*-setup.exe" | head -n 1)
+          if [ -n "$MSI_FILE" ]; then
+            cp -f "$MSI_FILE" "release-artifacts/Agentix-${VERSION}-x64.msi"
+          fi
+          if [ -n "$EXE_FILE" ]; then
+            cp -f "$EXE_FILE" "release-artifacts/Agentix-${VERSION}-x64-setup.exe"
+          fi
           cd release-artifacts
-          sha256sum * > SHA256SUMS.txt || shasum -a 256 * > SHA256SUMS.txt || true
-          cat SHA256SUMS.txt || true
+          sha256sum *.msi *.exe > SHA256SUMS-win-x64.txt || true
+          cat SHA256SUMS-win-x64.txt || true
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
@@ -120,7 +183,7 @@ jobs:
           path: release-artifacts/
 
   release:
-    name: Publish Release Draft
+    name: Publish GitHub Release
     needs: build-desktop
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -129,10 +192,18 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: all-artifacts
+          merge-multiple: true
 
-      - name: Aggregate Checksums & Create GitHub Release Draft
+      - name: Aggregate SHA256 Checksums
+        run: |
+          cd all-artifacts
+          cat SHA256SUMS*.txt > SHA256SUMS.txt || true
+          rm -f SHA256SUMS-*.txt
+          ls -lh
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          draft: false
           generate_release_notes: true
-          files: all-artifacts/**/*
+          files: all-artifacts/*

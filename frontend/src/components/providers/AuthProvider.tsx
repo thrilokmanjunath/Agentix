@@ -14,7 +14,7 @@ export function AuthProvider({ children, session }: AuthProviderProps) {
       session={session}
       basePath="/api/auth"
       refetchInterval={0}
-      refetchOnWindowFocus={false}
+      refetchOnWindowFocus={true}
     >
       {children}
     </SessionProvider>

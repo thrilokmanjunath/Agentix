@@ -26,9 +26,10 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 
 function initialsFrom(name?: string | null, email?: string | null): string {
   const source = name?.trim() || email?.trim() || '';
-  if (!source) return 'AX';
-  const parts = source.includes('@') ? [source.split('@')[0]] : source.split(/\s+/);
-  return parts.slice(0, 2).map(p => p[0]?.toUpperCase() || '').join('') || 'AX';
+  if (!source) return 'A';
+  const clean = source.includes('@') ? source.split('@')[0] : source;
+  const firstLetter = clean.trim()[0]?.toUpperCase();
+  return firstLetter || 'A';
 }
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {

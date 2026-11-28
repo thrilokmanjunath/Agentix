@@ -193,7 +193,7 @@ def _migrate_add_missing_columns():
                 # Provide a sensible default fallback for non-nullable boolean/int/string columns
                 type_str = str(col_type).lower()
                 if "bool" in type_str:
-                    default_clause = " DEFAULT 0"
+                    default_clause = " DEFAULT 0" if engine.dialect.name == "sqlite" else " DEFAULT FALSE"
                 elif "int" in type_str:
                     default_clause = " DEFAULT 0"
                 else:

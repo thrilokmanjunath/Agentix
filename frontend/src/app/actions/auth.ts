@@ -64,7 +64,8 @@ async function getAuthenticatedBackendToken(): Promise<string | null> {
 export async function loginWithCredentials(
   emailInput: string,
   passwordInput: string,
-  redirectToParam?: string | null
+  redirectToParam?: string | null,
+  displayName?: string | null
 ): Promise<LoginResult> {
   const email = emailInput?.trim().toLowerCase();
   const password = passwordInput?.trim();
@@ -100,14 +101,14 @@ export async function loginWithCredentials(
           await signIn("credentials", {
             email,
             password,
+            name: displayName?.trim() || "",
             verifiedToken: probeData.access_token,
             redirect: false,
           });
           return { success: true, redirectTo: targetRedirect };
         }
-      } else if (probeRes.status === 401) {
-        return { success: false, error: "Incorrect email or password." };
       }
+      // On 401/error from backend, still check Prisma user directory below (auto-provisions backend if Prisma matches)
     } catch (e) {
       console.warn("[AuthAction] Backend probe deferred to standard credentials sign-in:", e);
     }

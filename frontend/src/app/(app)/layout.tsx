@@ -36,9 +36,10 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 
 function initialsFrom(name?: string | null, email?: string | null): string {
   const source = name?.trim() || email?.trim() || '';
-  if (!source) return 'AX';
-  const parts = source.includes('@') ? [source.split('@')[0]] : source.split(/\s+/);
-  return parts.slice(0, 2).map(p => p[0]?.toUpperCase() || '').join('') || 'AX';
+  if (!source) return 'A';
+  const clean = source.includes('@') ? source.split('@')[0] : source;
+  const firstLetter = clean.trim()[0]?.toUpperCase();
+  return firstLetter || 'A';
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -47,6 +48,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [isSidebarOpen, setSidebarOpen] = useState(false);
   const [isRightPanelOpen, setRightPanelOpen] = useState(false);
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  const [userProfile, setUserProfile] = useState<{
+    firstName?: string;
+    lastName?: string;
+    email?: string;
+    role?: string;
+  } | null>(null);
 
   const [isProfileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
@@ -101,6 +108,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       })
       .catch(() => {});
 
+    fetch('/api/users/profile')
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (!isMounted || !data) return;
+        setUserProfile(data);
+      })
+      .catch(() => {});
+
     fetch('/api/dashboard')
       .then(res => res.ok ? res.json() : null)
       .then(json => {
@@ -144,7 +159,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return () => { isMounted = false; clearInterval(healthInterval); };
   }, []);
 
-  const userInitials = initialsFrom(session?.user?.name, session?.user?.email);
+  const userFullName = userProfile?.firstName || userProfile?.lastName
+    ? `${userProfile.firstName || ''} ${userProfile.lastName || ''}`.trim()
+    : session?.user?.name || '';
+  const userDisplayEmail = userProfile?.email || session?.user?.email || '';
+  const userDisplayRole = (userProfile?.role || (session?.user as any)?.role || 'USER').toUpperCase();
+  const isAdmin = userDisplayRole === 'ADMIN';
+
+  const userInitials = initialsFrom(userFullName, userDisplayEmail);
 
   const navItems = [
     { name: 'Overview', href: '/dashboard', icon: LayoutDashboard },
@@ -158,7 +180,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const bottomNavItems = [
     { name: 'Institutional Settings', href: '/settings', icon: Settings },
-    { name: 'Security & Governance', href: '/admin/brain-console', icon: Shield },
+    ...(isAdmin ? [{ name: 'Security & Governance', href: '/admin/brain-console', icon: Shield }] : []),
   ];
 
   return (
@@ -267,15 +289,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                   {/* User Identity Details */}
                   <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40">
                     <p className="text-xs font-bold text-[var(--text-primary)] truncate">
-                      {session?.user?.name || 'Institutional Operator'}
+                      {userFullName || 'Institutional Operator'}
                     </p>
                     <p className="text-[11px] text-[var(--text-secondary)] font-mono truncate mt-0.5">
-                      {session?.user?.email || 'admin@agentix.com'}
+                      {userDisplayEmail || 'operator@institution.local'}
                     </p>
                     <div className="flex items-center gap-2 mt-2">
                       <span className="text-[10px] uppercase font-mono font-bold px-2 py-0.5 rounded-full bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/20">
-                        {/* @ts-expect-error role is on custom session */}
-                        {session?.user?.role || 'ADMIN'}
+                        {userDisplayRole}
                       </span>
                       <span className="text-[10px] text-[var(--text-muted)] truncate">
                         {workspaceName || 'Primary Workspace'}
@@ -303,14 +324,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                       <span>Account & Settings</span>
                     </Link>
 
-                    <Link
-                      href="/admin/brain-console"
-                      onClick={() => setProfileDropdownOpen(false)}
-                      className="flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] rounded-xl transition-colors"
-                    >
-                      <Shield size={14} className="text-emerald-600 dark:text-emerald-400" />
-                      <span>Security & Governance</span>
-                    </Link>
+                    {isAdmin && (
+                      <Link
+                        href="/admin/brain-console"
+                        onClick={() => setProfileDropdownOpen(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] rounded-xl transition-colors"
+                      >
+                        <Shield size={14} className="text-emerald-600 dark:text-emerald-400" />
+                        <span>Security & Governance</span>
+                      </Link>
+                    )}
                   </div>
 
                   {/* Logout Action */}
@@ -398,7 +421,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50">
             <div className="px-3 mb-2">
               <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
-                Governance & Admin
+                {isAdmin ? 'Governance & Admin' : 'Preferences'}
               </span>
             </div>
             <nav className="space-y-1">

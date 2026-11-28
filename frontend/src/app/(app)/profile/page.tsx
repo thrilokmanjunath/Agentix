@@ -25,7 +25,8 @@ export default function ProfilePage() {
     firstName: '',
     lastName: '',
     email: '',
-    aiPersona: 'Executive Analyst (Recommended)'
+    aiPersona: 'Executive Analyst (Recommended)',
+    role: 'USER',
   });
 
   useEffect(() => {
@@ -113,7 +114,7 @@ export default function ProfilePage() {
           >
             <div className="relative mb-6">
               <div className="w-24 h-24 rounded-full bg-[var(--surface-secondary)] border-2 border-[var(--accent-primary)] text-[var(--accent-primary)] flex items-center justify-center text-3xl font-bold shadow-md uppercase">
-                {profile.firstName ? profile.firstName[0] : 'O'}
+                {(profile.firstName?.[0] || profile.email?.[0] || 'A').toUpperCase()}
               </div>
               <button 
                 type="button"
@@ -126,7 +127,9 @@ export default function ProfilePage() {
             <h3 className="text-lg font-bold text-[var(--text-primary)] mb-1">
               {profile.firstName || profile.lastName ? `${profile.firstName} ${profile.lastName}`.trim() : 'Institutional Operator'}
             </h3>
-            <p className="text-xs font-mono text-[var(--accent-primary)] font-semibold mb-4">ROLE: TENANT_LEAD</p>
+            <p className="text-xs font-mono text-[var(--accent-primary)] font-semibold mb-4">
+              ROLE: {(profile.role || 'USER').toUpperCase()}
+            </p>
 
             <div className="w-full text-left space-y-3 pt-6 border-t border-[var(--border-subtle)]">
               <div className="flex items-center gap-3 text-[var(--text-secondary)] text-xs font-mono">
@@ -294,7 +297,7 @@ export default function ProfilePage() {
               <div className="space-y-1">
                 <span className="text-xs font-semibold text-[var(--text-primary)] block">Current Authentication State</span>
                 <span className="text-xs text-[var(--text-secondary)] block">
-                  Signed in as <strong className="text-[var(--text-primary)] font-mono">{profile.email || 'admin@agentix.com'}</strong> &bull; Scoped to institutional tenant
+                  Signed in as <strong className="text-[var(--text-primary)] font-mono">{profile.email || 'operator@institution.local'}</strong> &bull; Scoped to institutional tenant
                 </span>
               </div>
               <button

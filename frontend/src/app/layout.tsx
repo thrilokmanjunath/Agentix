@@ -9,9 +9,51 @@ import { auth } from "@/auth";
 const inter = Inter({ subsets: ['latin'], variable: '--font-sans' });
 const spaceGrotesk = Space_Grotesk({ subsets: ['latin'], variable: '--font-heading' });
 
+const siteUrl =
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : 'https://agentix-bay.vercel.app');
+
 export const metadata: Metadata = {
+  metadataBase: new URL(siteUrl),
   title: "Agentix • Institutional AI Intelligence Platform",
   description: "Secure, customizable AI and Data Science capabilities unified in one enterprise platform.",
+  manifest: '/manifest.webmanifest',
+  icons: {
+    icon: [
+      { url: '/favicon.svg?v=2', type: 'image/svg+xml' },
+      { url: '/favicon.ico?v=2', sizes: 'any' },
+      { url: '/icon-192.png?v=2', type: 'image/png', sizes: '192x192' },
+      { url: '/icon-512.png?v=2', type: 'image/png', sizes: '512x512' },
+    ],
+    shortcut: '/favicon.svg?v=2',
+    apple: [
+      { url: '/apple-touch-icon.png?v=2', sizes: '180x180', type: 'image/png' },
+    ],
+  },
+  openGraph: {
+    title: "Agentix • Institutional AI Intelligence Platform",
+    description: "Secure, customizable AI and Data Science capabilities unified in one enterprise platform.",
+    url: '/',
+    siteName: 'Agentix',
+    type: 'website',
+    images: [
+      {
+        url: '/og-image.png?v=2',
+        width: 1200,
+        height: 630,
+        type: 'image/png',
+        alt: 'Agentix • Institutional AI Intelligence Platform',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: "Agentix • Institutional AI Intelligence Platform",
+    description: "Secure, customizable AI and Data Science capabilities unified in one enterprise platform.",
+    images: ['/og-image.png?v=2'],
+  },
 };
 
 export default async function RootLayout({

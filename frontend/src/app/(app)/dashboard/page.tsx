@@ -32,7 +32,9 @@ import { Button } from '@/components/ui/Button';
 
 export default function WorkspacePage() {
   const { data: session } = useSession();
-  const displayName = session?.user?.name?.split(' ')[0] || session?.user?.email?.split('@')[0] || 'Executive';
+  const [userProfile, setUserProfile] = useState<{ firstName?: string; email?: string; role?: string } | null>(null);
+  const displayName = userProfile?.firstName || session?.user?.name?.split(' ')[0] || session?.user?.email?.split('@')[0] || 'Operator';
+  const isAdmin = String(userProfile?.role || (session?.user as any)?.role || 'USER').toUpperCase() === 'ADMIN';
   const [data, setData] = useState<any>(null);
   const [workflowNodes, setWorkflowNodes] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -42,6 +44,11 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     let isMounted = true;
+
+    fetch('/api/users/profile')
+      .then(res => res.ok ? res.json() : null)
+      .then(p => { if (isMounted && p) setUserProfile(p); })
+      .catch(() => {});
     
     const fetchData = () => {
       fetch('/api/dashboard')
@@ -342,14 +349,16 @@ export default function WorkspacePage() {
                     Configure Inference Engine
                   </Button>
                 </Link>
-                <button
-                  type="button"
-                  onClick={() => setShowDiagnosticsModal(true)}
-                  className="px-3 py-2 text-xs font-semibold rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] border border-[var(--border-subtle)] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Terminal size={13} />
-                  Diagnostics
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDiagnosticsModal(true)}
+                    className="px-3 py-2 text-xs font-semibold rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] border border-[var(--border-subtle)] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Terminal size={13} />
+                    Diagnostics
+                  </button>
+                )}
               </div>
             </CardContent>
           </Card>
@@ -367,13 +376,15 @@ export default function WorkspacePage() {
                     Progressive multi-agent execution status from ingestion to report
                   </p>
                 </div>
-                <Link
-                  href="/admin/brain-console"
-                  className="text-xs font-semibold text-[var(--accent-primary)] hover:underline flex items-center gap-1 shrink-0"
-                >
-                  <span>Raw Logs</span>
-                  <ExternalLink size={12} />
-                </Link>
+                {isAdmin && (
+                  <Link
+                    href="/admin/brain-console"
+                    className="text-xs font-semibold text-[var(--accent-primary)] hover:underline flex items-center gap-1 shrink-0"
+                  >
+                    <span>Raw Logs</span>
+                    <ExternalLink size={12} />
+                  </Link>
+                )}
               </div>
             </CardHeader>
             <CardContent className="space-y-3 flex-1 overflow-y-auto max-h-[380px] custom-scrollbar">
@@ -446,15 +457,17 @@ export default function WorkspacePage() {
                 })}
               </div>
 
-              <div className="pt-2 text-[11px] text-[var(--text-secondary)] border-t border-[var(--border-subtle)] flex items-center justify-between">
-                <span>Looking for raw developer traces?</span>
-                <Link
-                  href="/admin/brain-console"
-                  className="font-bold text-[var(--accent-primary)] hover:underline inline-flex items-center gap-1"
-                >
-                  Enterprise Brain Console &rarr;
-                </Link>
-              </div>
+              {isAdmin && (
+                <div className="pt-2 text-[11px] text-[var(--text-secondary)] border-t border-[var(--border-subtle)] flex items-center justify-between">
+                  <span>Looking for raw developer traces?</span>
+                  <Link
+                    href="/admin/brain-console"
+                    className="font-bold text-[var(--accent-primary)] hover:underline inline-flex items-center gap-1"
+                  >
+                    Enterprise Brain Console &rarr;
+                  </Link>
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -464,7 +477,7 @@ export default function WorkspacePage() {
 
       {/* Administrator Diagnostics Modal */}
       <AnimatePresence>
-        {showDiagnosticsModal && (
+        {isAdmin && showDiagnosticsModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <motion.div
               initial={{ opacity: 0 }}

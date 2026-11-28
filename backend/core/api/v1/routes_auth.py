@@ -37,7 +37,7 @@ from core.auth.google_oauth import (
 
 router = APIRouter()
 
-EMAIL_REGEX = re.compile(r"^[\w\.-]+@[\w\.-]+\.\w+$")
+EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 # ---------------------------------------------------------------------------
 # Request & Response Schemas

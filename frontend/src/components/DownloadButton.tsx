@@ -77,7 +77,6 @@ export default function DownloadButton({ className = '' }: { className?: string 
       <div className="inline-flex rounded-xl shadow-sm border border-stone-800 bg-stone-900 text-white overflow-hidden">
         <a
           href={selectedPlatform.href}
-          download={selectedPlatform.downloadName}
           className="inline-flex items-center gap-2.5 px-5 py-3 text-sm font-semibold hover:bg-stone-800 transition"
           title={`Download ${selectedPlatform.downloadName}`}
         >
@@ -114,7 +113,6 @@ export default function DownloadButton({ className = '' }: { className?: string 
                 <a
                   key={platform.id}
                   href={platform.href}
-                  download={platform.downloadName}
                   onClick={() => {
                     setSelectedPlatform(platform);
                     setIsOpen(false);
@@ -137,6 +135,21 @@ export default function DownloadButton({ className = '' }: { className?: string 
                 </a>
               );
             })}
+
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[10px] text-amber-700 dark:text-amber-300 space-y-1">
+              <div className="font-semibold flex items-center gap-1">
+                <span>Desktop Installation Notes:</span>
+              </div>
+              <p className="leading-tight text-stone-600 dark:text-stone-400">
+                macOS: if prompted, right-click Agentix &amp; click <strong>Open</strong>, or run:
+              </p>
+              <code className="block bg-stone-900 text-amber-300 p-1.5 rounded font-mono select-all text-[9.5px]">
+                xattr -cr /Applications/Agentix.app
+              </code>
+              <p className="leading-tight text-stone-600 dark:text-stone-400 pt-0.5">
+                Windows: if SmartScreen appears, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.
+              </p>
+            </div>
 
             <div className="pt-2 border-t border-stone-100 dark:border-stone-800 px-3 py-1 flex items-center justify-between text-[11px] text-stone-500">
               <a

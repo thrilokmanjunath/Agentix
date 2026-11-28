@@ -1,7 +1,8 @@
 'use client';
 
 import React, { Suspense, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
+import { useSession } from 'next-auth/react';
 import { loginWithCredentials } from '@/app/actions/auth';
 import {
   ArrowRight,
@@ -23,7 +24,7 @@ import { TwoFactorChallenge } from '@/components/auth/TwoFactorChallenge';
 const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === 'true';
 
 function LoginFormContent() {
-  const router = useRouter();
+  const { update: updateSession } = useSession();
   const searchParams = useSearchParams();
   const initialError = searchParams.get('error');
 
@@ -89,7 +90,7 @@ function LoginFormContent() {
         }
       }
 
-      const res = await loginWithCredentials(email.trim(), password, redirectTo);
+      const res = await loginWithCredentials(email.trim(), password, redirectTo, mode === 'register' ? name.trim() : undefined);
 
       if (!res.success) {
         if (res.requires2fa && res.ticket && res.email) {
@@ -100,8 +101,8 @@ function LoginFormContent() {
         setErrorMessage(res.error || 'Invalid credentials. Check your email and password.');
         setIsLoading(false);
       } else {
-        router.push(res.redirectTo || redirectTo);
-        router.refresh();
+        await updateSession().catch(() => {});
+        window.location.assign(res.redirectTo || redirectTo);
       }
     } catch {
       setErrorMessage('An unexpected error occurred during authentication. Please retry.');
@@ -174,9 +175,9 @@ function LoginFormContent() {
               ticket={pending2fa.ticket}
               email={pending2fa.email}
               redirectTo={searchParams.get('redirect') || '/dashboard'}
-              onSuccess={(targetUrl) => {
-                router.push(targetUrl || searchParams.get('redirect') || '/dashboard');
-                router.refresh();
+              onSuccess={async (targetUrl) => {
+                await updateSession().catch(() => {});
+                window.location.assign(targetUrl || searchParams.get('redirect') || '/dashboard');
               }}
               onCancel={() => {
                 setPending2fa(null);
@@ -237,9 +238,9 @@ function LoginFormContent() {
                   onRequires2fa={(ticket, userEmail) => {
                     setPending2fa({ ticket, email: userEmail });
                   }}
-                  onSuccess={(targetUrl) => {
-                    router.push(targetUrl || searchParams.get('redirect') || '/dashboard');
-                    router.refresh();
+                  onSuccess={async (targetUrl) => {
+                    await updateSession().catch(() => {});
+                    window.location.assign(targetUrl || searchParams.get('redirect') || '/dashboard');
                   }}
                   onError={(err) => setErrorMessage(err)}
                   disabled={isLoading}

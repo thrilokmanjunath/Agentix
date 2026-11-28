@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { resolveGitHubReleaseAsset } from '@/lib/githubRelease';
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
@@ -45,9 +46,19 @@ export async function GET(request: NextRequest) {
     } catch {}
   }
 
-  // Redirect to official GitHub Releases asset
-  return NextResponse.redirect(
-    `https://github.com/thrilokmanjunath/Agentix/releases/download/v1.0.0/${filename}`,
-    307
+  const resolved = await resolveGitHubReleaseAsset(
+    [/^Agentix[-_].*x64.*\.msi$/i, /\.msi$/i, /^Agentix[-_].*setup\.exe$/i],
+    filename
+  );
+  if (resolved) {
+    return NextResponse.redirect(resolved.url, 307);
+  }
+
+  return NextResponse.json(
+    {
+      error: `Windows installer ${filename} is not yet published in the release artifacts.`,
+      releasesUrl: 'https://github.com/thrilokmanjunath/Agentix/releases',
+    },
+    { status: 404 }
   );
 }

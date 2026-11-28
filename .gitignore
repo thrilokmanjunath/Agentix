@@ -82,5 +82,8 @@ packaging/dist/
 packaging/build/
 dist/
 build/
+frontend/public/downloads/*.dmg
+frontend/public/downloads/*.msi
+frontend/public/downloads/*.exe
 !desktop/dist/
 !desktop/dist/**
