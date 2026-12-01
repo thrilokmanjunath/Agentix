@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { appApiFetch } from '@/lib/backendClient';
 
 export default function ProfilePage() {
   const [saved, setSaved] = useState(false);
@@ -32,7 +33,7 @@ export default function ProfilePage() {
   useEffect(() => {
     const fetchProfile = async () => {
       try {
-        const res = await fetch('/api/users/profile');
+        const res = await appApiFetch('/api/users/profile');
         if (res.ok) {
           const data = await res.json();
           setProfile(data);
@@ -48,7 +49,7 @@ export default function ProfilePage() {
 
   const handleSave = async () => {
     try {
-      await fetch('/api/users/profile', {
+      await appApiFetch('/api/users/profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(profile)

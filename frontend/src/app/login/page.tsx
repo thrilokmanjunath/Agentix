@@ -20,6 +20,9 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { AgentixLogo } from '@/components/AgentixLogo';
 import { GoogleSignInButton } from '@/components/auth/GoogleSignInButton';
 import { TwoFactorChallenge } from '@/components/auth/TwoFactorChallenge';
+import { appApiFetch } from '@/lib/backendClient';
+import { isDesktopApp } from '@/lib/desktop';
+import { setStoredDesktopSession } from '@/lib/desktopNextAuthShim';
 
 const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === 'true';
 
@@ -72,11 +75,12 @@ function LoginFormContent() {
           return;
         }
 
-        const regRes = await fetch('/api/auth/register', {
+        const regRes = await appApiFetch('/api/auth/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name: name.trim() || undefined,
+            full_name: name.trim() || undefined,
             email: email.trim(),
             password,
           }),
@@ -84,8 +88,22 @@ function LoginFormContent() {
 
         const regData = await regRes.json().catch(() => ({}));
         if (!regRes.ok) {
-          setErrorMessage(regData?.error || 'Could not create account. Please try again.');
+          setErrorMessage(
+            regData?.error ||
+              regData?.detail ||
+              'Could not create account. Please verify your details and try again.'
+          );
           setIsLoading(false);
+          return;
+        }
+        if (isDesktopApp() && regData?.access_token && regData?.user) {
+          setStoredDesktopSession(regData.access_token, {
+            id: regData.user.id,
+            email: regData.user.email,
+            name: regData.user.full_name || name.trim() || regData.user.email?.split('@')[0],
+            role: (regData.user.role || 'user').toUpperCase(),
+          });
+          window.location.href = redirectTo;
           return;
         }
       }
@@ -121,8 +139,8 @@ function LoginFormContent() {
       <div className="hidden md:flex flex-col w-1/2 bg-[var(--surface-secondary)]/50 border-r border-[var(--border-subtle)] p-12 lg:p-20 relative overflow-hidden">
         <div className="relative z-10 flex flex-col h-full justify-between">
           <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="w-9 h-9 rounded-xl bg-[var(--surface-elevated)] border border-amber-500/30 flex items-center justify-center shadow-md transition-transform group-hover:scale-105">
-              <AgentixLogo size={22} variant="solar-gold" />
+            <div className="w-9 h-9 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center shadow-md transition-transform group-hover:scale-105">
+              <AgentixLogo size={22} variant="monochrome" />
             </div>
             <span className="text-2xl font-black tracking-tight text-[var(--text-primary)]">AGENTIX</span>
           </Link>
@@ -164,8 +182,8 @@ function LoginFormContent() {
       <div className="w-full md:w-1/2 flex items-center justify-center p-6 sm:p-12 relative z-10">
         <div className="w-full max-w-[420px] flex flex-col p-8 rounded-2xl teal-glass-card shadow-xl border border-[var(--border-subtle)]">
           <div className="flex md:hidden items-center gap-2 mb-8 justify-center">
-            <div className="w-8 h-8 rounded-lg bg-[var(--surface-elevated)] border border-amber-500/30 flex items-center justify-center">
-              <AgentixLogo size={18} variant="solar-gold" />
+            <div className="w-8 h-8 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center">
+              <AgentixLogo size={18} variant="monochrome" />
             </div>
             <span className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">Agentix</span>
           </div>

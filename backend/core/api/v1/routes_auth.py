@@ -2,9 +2,9 @@ import re
 import os
 import time
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Header
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
@@ -47,6 +47,8 @@ class UserCreate(BaseModel):
     email: str
     password: str = Field(..., min_length=8, description="Password must be at least 8 characters long")
     role: str = "user"
+    full_name: Optional[str] = None
+    name: Optional[str] = None
 
 class Token(BaseModel):
     access_token: Optional[str] = None
@@ -84,9 +86,13 @@ class RevokeSessionRequest(BaseModel):
 # Ticket & Session Helpers
 # ---------------------------------------------------------------------------
 
+def _utc_now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def create_2fa_ticket(user_id: str, email: str) -> str:
     """Generate a short-lived (5 min) signed ticket for pending 2FA challenges."""
-    expire = datetime.utcnow() + timedelta(minutes=5)
+    expire = datetime.now(timezone.utc) + timedelta(minutes=5)
     payload = {
         "sub": user_id,
         "email": email,
@@ -127,8 +133,8 @@ def record_user_session(db: Session, user_id: str, request: Optional[Request] = 
         ip_address=ip_addr,
         user_agent=ua[:255] if ua else None,
         device_type=device_type,
-        last_active=datetime.utcnow(),
-        expires_at=datetime.utcnow() + timedelta(days=30),
+        last_active=_utc_now(),
+        expires_at=_utc_now() + timedelta(days=30),
         revoked=False,
     )
     db.add(session)
@@ -154,16 +160,36 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Email already registered")
     
     hashed_password = get_password_hash(user.password)
-    db_user = User(email=clean_email, hashed_password=hashed_password, role="user")
+    clean_name = (user.full_name or user.name or clean_email.split("@")[0]).strip()[:120]
+    db_user = User(
+        email=clean_email,
+        full_name=clean_name,
+        hashed_password=hashed_password,
+        role="user",
+        onboarding_completed=True,
+    )
     db.add(db_user)
     db.commit()
     db.refresh(db_user)
+
+    try:
+        from core.models.models import Workspace
+        db.add(Workspace(name="Institutional Workspace", owner_id=db_user.id))
+        db.commit()
+    except Exception:
+        db.rollback()
     
     access_token = create_access_token(data={"sub": db_user.id, "email": db_user.email, "role": db_user.role})
+    record_user_session(db, db_user.id)
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": {"id": db_user.id, "email": db_user.email, "role": db_user.role},
+        "user": {
+            "id": db_user.id,
+            "email": db_user.email,
+            "role": db_user.role,
+            "full_name": db_user.full_name,
+        },
     }
 
 @router.post("/login", response_model=Token)
@@ -176,6 +202,8 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Inactive user account")
     
     if user.two_factor_enabled:
         ticket = create_2fa_ticket(user.id, user.email)
@@ -192,16 +220,48 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": {"id": user.id, "email": user.email, "role": user.role},
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "role": user.role,
+            "full_name": user.full_name,
+        },
     }
+
+@router.post("/refresh", response_model=Token)
+def refresh_token(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Renew an active authenticated session token before expiry."""
+    if not current_user.is_active:
+        raise HTTPException(status_code=403, detail="Inactive user account")
+    access_token = create_access_token(data={"sub": current_user.id, "email": current_user.email, "role": current_user.role})
+    record_user_session(db, current_user.id)
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": current_user.id,
+            "email": current_user.email,
+            "role": current_user.role,
+            "full_name": current_user.full_name,
+        },
+    }
+
+@router.post("/logout")
+def logout_session(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Revoke active server-side session records for the authenticated user."""
+    db.query(UserSession).filter(UserSession.user_id == current_user.id, UserSession.revoked == False).update({"revoked": True})
+    db.commit()
+    return {"success": True}
 
 @router.get("/me")
 def read_users_me(current_user: User = Depends(get_current_user)):
     return {
         "id": current_user.id,
         "email": current_user.email,
+        "full_name": current_user.full_name,
         "role": current_user.role,
         "two_factor_enabled": current_user.two_factor_enabled,
+        "onboarding_completed": bool(current_user.onboarding_completed),
     }
 
 # ---------------------------------------------------------------------------
@@ -210,15 +270,18 @@ def read_users_me(current_user: User = Depends(get_current_user)):
 
 @router.post("/google/verify", response_model=Token)
 def google_verify(req: GoogleVerifyRequest, db: Session = Depends(get_db)):
-    """Verify Google OAuth credential/ID-token and resolve session or 2FA ticket."""
-    claims: Optional[Dict[str, Any]] = None
-    if req.claims:
-        claims = verify_google_claims(req.claims)
-    elif req.id_token or req.credential:
-        raw_token = req.id_token or req.credential
+    """Verify Google OIDC ID token cryptographically and resolve session or 2FA ticket."""
+    raw_token = req.id_token or req.credential
+    if not raw_token:
+        raise HTTPException(
+            status_code=400,
+            detail="Signed Google ID token or credential is required; unsigned claims are not accepted.",
+        )
+
+    try:
         claims = verify_google_id_token(raw_token)
-    else:
-        raise HTTPException(status_code=400, detail="Missing Google identity token or credential")
+    except ValueError as e:
+        raise HTTPException(status_code=401, detail=str(e))
 
     user, _ = resolve_or_create_google_user(db, claims)
     if not user.is_active:
@@ -239,7 +302,7 @@ def google_verify(req: GoogleVerifyRequest, db: Session = Depends(get_db)):
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": {"id": user.id, "email": user.email, "role": user.role},
+        "user": {"id": user.id, "email": user.email, "role": user.role, "full_name": user.full_name},
     }
 
 @router.get("/google/login")
@@ -302,7 +365,7 @@ def verify_setup_2fa(
         raise HTTPException(status_code=400, detail="Invalid verification code. Check your authenticator app.")
 
     current_user.two_factor_enabled = True
-    current_user.two_factor_confirmed_at = datetime.utcnow()
+    current_user.two_factor_confirmed_at = _utc_now()
     db.add(current_user)
 
     # Generate 10 hashed backup recovery codes
@@ -372,7 +435,7 @@ def backup_2fa(req: TwoFactorBackupRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid or already consumed backup code")
 
     recovery_code.used = True
-    recovery_code.used_at = datetime.utcnow()
+    recovery_code.used_at = _utc_now()
     db.commit()
 
     access_token = create_access_token(data={"sub": user.id, "email": user.email, "role": user.role})

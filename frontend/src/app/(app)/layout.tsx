@@ -2,16 +2,21 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useSession } from 'next-auth/react';
 import { logoutAction } from '@/app/actions/auth';
-import { backendFetch, clearBackendAuthToken } from '@/lib/backendClient';
+import { appApiFetch, backendFetch, clearBackendAuthToken } from '@/lib/backendClient';
+import { isDesktopApp, ensureDesktopReady } from '@/lib/desktop';
+import { getStoredDesktopJwt } from '@/lib/desktopNextAuthShim';
+import { DesktopRecoveryBanner } from '@/components/DesktopRecoveryBanner';
+import { DesktopOnboardingModal } from '@/components/DesktopOnboardingModal';
 import { AgentixLogo } from '@/components/AgentixLogo';
 import {
   LayoutDashboard,
   Database,
   FileText,
+  FileSearch,
   MessageSquare,
   Settings,
   Menu,
@@ -46,6 +51,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { data: session } = useSession();
   const [isSidebarOpen, setSidebarOpen] = useState(false);
+  const router = useRouter();
   const [isRightPanelOpen, setRightPanelOpen] = useState(false);
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<{
@@ -58,16 +64,44 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [isProfileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [needsDesktopOnboarding, setNeedsDesktopOnboarding] = useState(false);
+  const [desktopRefreshNonce, setDesktopRefreshNonce] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [recentDatasets, setRecentDatasets] = useState<any[]>([]);
+  const [recentDocuments, setRecentDocuments] = useState<any[]>([]);
   const profileDropdownRef = useRef<HTMLDivElement>(null);
+  const notificationsRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (profileDropdownRef.current && !profileDropdownRef.current.contains(e.target as Node)) {
         setProfileDropdownOpen(false);
       }
+      if (notificationsRef.current && !notificationsRef.current.contains(e.target as Node)) {
+        setNotificationsOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 20);
+      } else if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setNotificationsOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   const handleLogout = async () => {
@@ -99,31 +133,68 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let isMounted = true;
-    fetch('/api/workspaces')
-      .then(res => res.ok ? res.json() : null)
-      .then(data => {
-        if (!isMounted || !data) return;
-        const list = Array.isArray(data) ? data : data.workspaces;
-        if (list && list.length > 0) setWorkspaceName(list[0].name);
-      })
-      .catch(() => {});
 
-    fetch('/api/users/profile')
-      .then(res => res.ok ? res.json() : null)
-      .then(data => {
-        if (!isMounted || !data) return;
-        setUserProfile(data);
-      })
-      .catch(() => {});
+    const bootstrapShell = async () => {
+      if (isDesktopApp()) {
+        await ensureDesktopReady();
+        const jwt = getStoredDesktopJwt();
+        try {
+          const stRes = await backendFetch('/api/v1/auth/desktop/status');
+          if (stRes.ok && isMounted) {
+            const st = await stRes.json();
+            if (!st.onboarding_completed && !jwt) {
+              setNeedsDesktopOnboarding(true);
+              return;
+            }
+            if (st.onboarding_completed && !jwt) {
+              router.replace('/login');
+              return;
+            }
+          }
+        } catch {
+          // Ignore transient boot checks
+        }
+      }
 
-    fetch('/api/dashboard')
-      .then(res => res.ok ? res.json() : null)
-      .then(json => {
-        if (!isMounted) return;
-        const logs = (json?.data || json)?.activityLogs;
-        if (Array.isArray(logs)) setRecentActivity(logs.slice(0, 4));
-      })
-      .catch(() => {});
+      appApiFetch('/api/workspaces')
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+          if (!isMounted || !data) return;
+          const list = Array.isArray(data) ? data : data.workspaces;
+          if (list && list.length > 0) setWorkspaceName(list[0].name);
+        })
+        .catch(() => {});
+
+      appApiFetch('/api/users/profile')
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+          if (!isMounted || !data) return;
+          setUserProfile(data);
+        })
+        .catch(() => {});
+
+      appApiFetch('/api/dashboard')
+        .then(res => res.ok ? res.json() : null)
+        .then(json => {
+          if (!isMounted) return;
+          const d = json?.data || json || {};
+          if (Array.isArray(d.activityLogs)) setRecentActivity(d.activityLogs.slice(0, 4));
+          if (Array.isArray(d.recentDatasets)) setRecentDatasets(d.recentDatasets.slice(0, 6));
+          if (Array.isArray(d.recentDocuments)) setRecentDocuments(d.recentDocuments.slice(0, 6));
+        })
+        .catch(() => {});
+
+      appApiFetch('/api/notifications')
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+          if (!isMounted || !data) return;
+          setNotifications(Array.isArray(data.notifications) ? data.notifications : []);
+          setUnreadCount(typeof data.unread_count === 'number' ? data.unread_count : 0);
+        })
+        .catch(() => {});
+    };
+
+    bootstrapShell();
 
     const checkHealth = () => {
       const start = performance.now();
@@ -157,7 +228,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const healthInterval = setInterval(checkHealth, 15000);
 
     return () => { isMounted = false; clearInterval(healthInterval); };
-  }, []);
+  }, [desktopRefreshNonce, router]);
 
   const userFullName = userProfile?.firstName || userProfile?.lastName
     ? `${userProfile.firstName || ''} ${userProfile.lastName || ''}`.trim()
@@ -171,6 +242,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const navItems = [
     { name: 'Overview', href: '/dashboard', icon: LayoutDashboard },
     { name: 'Data Dock', href: '/data-dock', icon: Database },
+    { name: 'Document Intelligence', href: '/documents', icon: FileSearch },
     { name: 'AI Models & XAI', href: '/insights', icon: Lightbulb },
     { name: 'Executive Reports', href: '/intelligence-reports', icon: FileText },
     { name: 'AI Assistant', href: '/agent-console', icon: MessageSquare },
@@ -183,8 +255,37 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     ...(isAdmin ? [{ name: 'Security & Governance', href: '/admin/brain-console', icon: Shield }] : []),
   ];
 
+  const allSearchItems = [
+    ...navItems.map(n => ({ type: 'Page', label: n.name, href: n.href })),
+    { type: 'Page', label: 'Operator Profile', href: '/profile' },
+    ...bottomNavItems.map(n => ({ type: 'Page', label: n.name, href: n.href })),
+    ...recentDatasets.map(d => ({ type: 'Dataset', label: d.name, href: '/data-dock' })),
+    ...recentDocuments.map(doc => ({ type: 'Document', label: doc.filename, href: '/documents' })),
+  ].filter(item =>
+    !searchQuery.trim() || item.label.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  );
+
+  const handleMarkNotificationsRead = async () => {
+    try {
+      await backendFetch('/api/v1/platform/notifications/read-all', { method: 'POST' });
+      setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+      setUnreadCount(0);
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[var(--background)] text-[var(--text-primary)] w-full h-full relative overflow-hidden flex flex-col font-sans transition-colors duration-200">
+      <DesktopRecoveryBanner />
+      {needsDesktopOnboarding && (
+        <DesktopOnboardingModal
+          onComplete={() => {
+            setNeedsDesktopOnboarding(false);
+            setDesktopRefreshNonce(n => n + 1);
+          }}
+        />
+      )}
       
       {/* Top Teal Glass Navigation */}
       <header className="teal-glass h-16 shrink-0 flex justify-between items-center px-4 md:px-6 z-40 border-b border-[var(--border-subtle)] sticky top-0">
@@ -198,8 +299,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </button>
           
           <Link href="/dashboard" className="flex items-center gap-2.5 group">
-            <div className="w-8 h-8 rounded-lg bg-[var(--surface-elevated)] border border-amber-500/30 flex items-center justify-center shadow-sm transition-transform group-hover:scale-105">
-              <AgentixLogo size={20} variant="solar-gold" />
+            <div className="w-8 h-8 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center shadow-sm transition-transform group-hover:scale-105">
+              <AgentixLogo size={20} variant="monochrome" />
             </div>
             <div className="flex flex-col">
               <span className="font-bold tracking-tight text-lg text-[var(--text-primary)] flex items-center gap-2">
@@ -223,14 +324,62 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         {/* Global Search / Command Interface */}
         <div className="hidden md:flex items-center relative flex-1 max-w-md mx-8">
           <Search size={15} className="absolute left-3.5 text-[var(--text-secondary)]" />
-          <input 
-            className="w-full pl-9 pr-14 py-2 bg-[var(--surface-secondary)]/70 hover:bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-lg text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] focus:ring-1 focus:ring-[var(--accent-primary)]/30 transition-all shadow-inner" 
-            placeholder="Search datasets, models, pipelines (Cmd+K)..." 
+          <input
+            ref={searchInputRef}
+            value={searchQuery}
+            onFocus={() => setSearchOpen(true)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setSearchOpen(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && allSearchItems.length > 0) {
+                e.preventDefault();
+                setSearchOpen(false);
+                router.push(allSearchItems[0].href);
+              }
+            }}
+            className="w-full pl-9 pr-14 py-2 bg-[var(--surface-secondary)]/70 hover:bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-lg text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] focus:ring-1 focus:ring-[var(--accent-primary)]/30 transition-all shadow-inner"
+            placeholder="Search datasets, documents, pages (Cmd+K)..."
             type="text"
           />
           <kbd className="absolute right-3 px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-secondary)] bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded">
             ⌘K
           </kbd>
+
+          {searchOpen && (
+            <div className="absolute top-11 left-0 right-0 z-50 bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-xl shadow-2xl overflow-hidden max-h-80 overflow-y-auto">
+              <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[10px] font-mono uppercase text-[var(--text-secondary)]">
+                <span>Quick Navigation & Workspace Search</span>
+                <button type="button" onClick={() => setSearchOpen(false)} className="hover:text-[var(--text-primary)]">
+                  ESC
+                </button>
+              </div>
+              {allSearchItems.length === 0 ? (
+                <div className="p-4 text-xs text-[var(--text-secondary)] text-center">No matches found</div>
+              ) : (
+                <div className="p-1.5 space-y-0.5">
+                  {allSearchItems.slice(0, 10).map((item, idx) => (
+                    <button
+                      key={`${item.href}-${item.label}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setSearchOpen(false);
+                        setSearchQuery('');
+                        router.push(item.href);
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-2 text-left rounded-lg text-xs hover:bg-[var(--surface-secondary)] transition-colors"
+                    >
+                      <span className="font-medium text-[var(--text-primary)] truncate">{item.label}</span>
+                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--text-secondary)]">
+                        {item.type}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         
         {/* Right Header Badges, Theme Toggle & Profile */}
@@ -255,13 +404,51 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
           <ThemeToggle />
 
-          <button 
-            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] p-2 rounded-lg transition-colors relative"
-            aria-label="Notifications"
-          >
-            <Bell size={18} />
-            <span className="absolute top-2 right-2 w-2 h-2 bg-[var(--accent-primary)] rounded-full shadow-sm"></span>
-          </button>
+          <div className="relative" ref={notificationsRef}>
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(prev => !prev)}
+              className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] p-2 rounded-lg transition-colors relative"
+              aria-label="Notifications"
+            >
+              <Bell size={18} />
+              {unreadCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-[var(--accent-primary)] rounded-full shadow-sm"></span>
+              )}
+            </button>
+            {notificationsOpen && (
+              <div className="absolute right-0 mt-2 w-80 bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl shadow-xl z-50 overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                    Notifications {unreadCount > 0 ? `(${unreadCount})` : ''}
+                  </span>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleMarkNotificationsRead}
+                      className="text-[11px] font-medium text-[var(--accent-primary)] hover:underline"
+                    >
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                  {notifications.length === 0 ? (
+                    <div className="p-4 text-xs text-[var(--text-secondary)] text-center">
+                      No notifications recorded yet.
+                    </div>
+                  ) : (
+                    notifications.map((n) => (
+                      <div key={n.id} className={`p-3 text-xs ${n.read ? 'opacity-70' : 'bg-[var(--surface-secondary)]/40'}`}>
+                        <div className="font-semibold text-[var(--text-primary)]">{n.title}</div>
+                        <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">{n.message}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
           
           {/* Profile Dropdown */}
           <div className="relative" ref={profileDropdownRef}>

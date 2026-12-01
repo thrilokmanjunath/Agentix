@@ -7,6 +7,8 @@ class DatasetRequest(BaseModel):
 class PredictRequest(BaseModel):
     dataset_name: str
     target_column: Optional[str] = None
+    rows: Optional[List[Dict[str, Any]]] = None
+    features: Optional[Dict[str, Any]] = None
 
 class AutoMLRunRequest(BaseModel):
     dataset_name: str
@@ -23,6 +25,9 @@ class ChatRequest(BaseModel):
     tenant_id: Optional[str] = "default"
     model: Optional[str] = None
     provider: Optional[str] = None
+    attachment_ids: Optional[List[str]] = None
+    document_ids: Optional[List[str]] = None
+    regenerate_message_id: Optional[str] = None
 
 
 class AIConfigUpdateRequest(BaseModel):
@@ -40,6 +45,9 @@ class AIConfigUpdateRequest(BaseModel):
     openai_model: Optional[str] = None
     anthropic_api_key: Optional[str] = None
     anthropic_model: Optional[str] = None
+    openai_compatible_api_key: Optional[str] = None
+    openai_compatible_base_url: Optional[str] = None
+    openai_compatible_model: Optional[str] = None
 
 
 class AIModelDiscoveryRequest(BaseModel):

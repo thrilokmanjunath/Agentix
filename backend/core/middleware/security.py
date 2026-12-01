@@ -1,5 +1,6 @@
 import json
 import time
+import weakref
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
@@ -55,6 +56,8 @@ class SecurityMiddleware:
     Starlette hang that occurs when multiple BaseHTTPMiddleware subclasses are
     stacked on the same app — see core/middleware/profiling.py for the same fix."""
 
+    _instances: "weakref.WeakSet[SecurityMiddleware]" = weakref.WeakSet()
+
     def __init__(self, app, rate_limit: int = 200, tenant_capacity: int = 1000):
         self.app = app
         self.rate_limit = rate_limit
@@ -64,6 +67,14 @@ class SecurityMiddleware:
         self._last_cleanup = time.time()
         # Tenant token bucket governor
         self.tenant_limiter = TenantTokenBucketLimiter(capacity=tenant_capacity)
+        SecurityMiddleware._instances.add(self)
+
+    @classmethod
+    def reset_all_limiters(cls) -> None:
+        for inst in list(cls._instances):
+            inst._requests.clear()
+            inst.tenant_limiter._tokens.clear()
+            inst.tenant_limiter._last_update.clear()
 
     def _get_client_ip(self, scope) -> str:
         headers = dict(scope.get("headers") or [])
@@ -126,7 +137,7 @@ class SecurityMiddleware:
 
         # 1. Request Size Limits (100 MB for uploads, 50 MB for standard endpoints)
         content_length = headers.get(b"content-length")
-        is_upload = any(p in path for p in ["/upload", "/storage", "/data-dock", "/data/"])
+        is_upload = any(p in path for p in ["/upload", "/storage", "/data-dock", "/data/", "/documents", "/attachments"])
         max_bytes = 100 * 1024 * 1024 if is_upload else 50 * 1024 * 1024
 
         if content_length and int(content_length) > max_bytes:

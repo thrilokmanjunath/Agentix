@@ -64,17 +64,17 @@ def has_permission(role: str, permission: Union[Permission, str]) -> bool:
 
 def require_permission(permission: Union[Permission, str]) -> Callable:
     """FastAPI dependency factory enforcing granular RBAC permissions."""
+    from core.auth import get_current_user
+
     perm_val = permission.value if isinstance(permission, Permission) else str(permission)
 
-    def dependency(user: User = Depends(lambda: None)):
-        # Deferred import to avoid circular dependency
-        from core.auth import get_current_user
-        return None
-
-    # Actual dependency using get_current_user
-    async def permission_checker(
-        current_user: User = Depends(lambda: None)  # will be injected via wrapper
-    ):
-        pass
+    def dependency(current_user: User = Depends(get_current_user)) -> User:
+        role_val = getattr(current_user, "role", "viewer") or "viewer"
+        if not has_permission(role_val, perm_val):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permission denied: user role '{role_val}' lacks '{perm_val}'.",
+            )
+        return current_user
 
     return dependency
