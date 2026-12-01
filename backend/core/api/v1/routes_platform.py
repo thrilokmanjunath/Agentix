@@ -1320,9 +1320,11 @@ def _prepare_chat_context_and_attachments(
             for d in db.query(DocumentRecord).filter(DocumentRecord.id.in_(clean_doc_ids)).all()
             if current_user.role == "admin" or d.owner_id == current_user.id
         }
+        from core.documents.pipeline import _is_sqlite_session
+
         matched_chunks: List[DocumentChunk] = []
         tokens = [w for w in re.findall(r"[A-Za-z0-9]{2,}", query)][:8]
-        if tokens and docs_map:
+        if tokens and docs_map and _is_sqlite_session(db):
             fts_query = " OR ".join(tokens)
             try:
                 rows = db.execute(
@@ -1339,6 +1341,7 @@ def _prepare_chat_context_and_attachments(
                         .all()
                     )
             except Exception:
+                db.rollback()
                 matched_chunks = []
         if not matched_chunks and docs_map:
             matched_chunks = (

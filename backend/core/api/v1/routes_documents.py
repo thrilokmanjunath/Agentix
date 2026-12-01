@@ -213,11 +213,14 @@ def delete_document_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from core.documents.pipeline import _is_sqlite_session
+
     doc = _get_owned_doc(db, doc_id, current_user)
-    try:
-        db.execute(sql_text("DELETE FROM document_chunks_fts WHERE document_id = :did"), {"did": doc.id})
-    except Exception:
-        pass
+    if _is_sqlite_session(db):
+        try:
+            db.execute(sql_text("DELETE FROM document_chunks_fts WHERE document_id = :did"), {"did": doc.id})
+        except Exception:
+            db.rollback()
 
     p = Path(doc.storage_path).resolve()
     if is_safe_subpath(get_documents_dir(), p) and p.exists():
