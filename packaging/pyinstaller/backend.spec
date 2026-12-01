@@ -1,11 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-import sys
 import os
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+import sys
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
 block_cipher = None
 
-# Base path of backend
 backend_dir = os.path.abspath(os.path.join(SPECPATH, "..", "..", "backend"))
 
 hiddenimports = [
@@ -33,19 +32,75 @@ hiddenimports = [
     "structlog",
     "prometheus_client",
     "sqlite3",
+    "cryptography",
+    "cryptography.hazmat.primitives.ciphers.aead",
+    "keyring",
+    "keyring.backends",
+    "keyring.backends.macOS",
+    "keyring.backends.Windows",
+    "qrcode",
+    "qrcode.image.svg",
+    "pymupdf",
+    "docx",
+    "pptx",
+    "reportlab",
     "core",
+    "core.paths",
     "core.api",
     "core.api.v1",
     "core.api.v1.api",
     "core.api.v1.routes_auth",
     "core.api.v1.routes_data",
+    "core.api.v1.routes_desktop",
+    "core.api.v1.routes_documents",
     "core.api.v1.routes_jobs",
     "core.api.v1.routes_platform",
     "core.api.v1.routes_system",
     "core.auth",
+    "core.auth.crypto",
+    "core.auth.totp",
+    "core.auth.google_oauth",
     "core.auth.rbac",
+    "core.security",
+    "core.security.credentials",
+    "core.system",
+    "core.system.backup",
+    "core.documents",
+    "core.documents.ocr_engine",
+    "core.documents.parsers",
+    "core.documents.pipeline",
+    "core.reports",
+    "core.reports.exporter",
+    "core.hardware",
+    "core.hardware.detector",
+    "core.hardware.models",
+    "core.engines",
+    "core.engines.execution",
+    "core.services.attachments",
+    "PIL",
+    "PIL.Image",
+    "openpyxl",
+    "joblib",
+    "passlib",
+    "passlib.handlers.bcrypt",
+    "jose",
+    "pyotp",
+    "cryptography.hazmat.primitives.kdf.hkdf",
     "core.config",
     "core.context",
+    "core.guardrails",
+    "core.guardrails.engine",
+    "core.prompts",
+    "core.prompts.registry",
+    "core.rag",
+    "core.rag.store",
+    "core.rag.retriever",
+    "core.cache",
+    "core.cache.llm_cache",
+    "core.mcp",
+    "core.mcp.registry",
+    "core.evaluations",
+    "core.evaluations.evaluator",
     "core.middleware",
     "core.middleware.security",
     "core.middleware.profiling",
@@ -57,25 +112,88 @@ hiddenimports = [
     "core.schemas.api_schemas",
     "core.telemetry",
     "core.services",
+    "core.services.connector_service",
+    "core.services.data_service",
+    "core.services.llm_service",
+    "core.services.model_router",
     "core.services.ml_service",
     "core.services.orchestration_service",
 ]
 
-# Collect submodules for core data science packages
-for pkg in ["sklearn", "scipy", "pandas", "polars", "pyarrow"]:
+def _non_test_submodule(name: str) -> bool:
+    parts = name.split(".")
+    return not any(p in ("tests", "test", "testing", "_pytest") for p in parts)
+
+
+for pkg in [
+    "core",
+    "sklearn",
+    "scipy",
+    "pandas",
+    "polars",
+    "pyarrow",
+    "shap",
+    "xgboost",
+    "lightgbm",
+    "docx",
+    "pptx",
+    "reportlab",
+    "keyring",
+    "PIL",
+]:
     try:
-        hiddenimports += collect_submodules(pkg)
+        hiddenimports += collect_submodules(pkg, filter=_non_test_submodule)
     except Exception:
         pass
 
 datas = []
 binaries = []
-for pkg in ["xgboost", "lightgbm"]:
+for pkg in ["xgboost", "lightgbm", "catboost", "shap", "pymupdf"]:
     try:
-        from PyInstaller.utils.hooks import collect_dynamic_libs
         binaries += collect_dynamic_libs(pkg)
     except Exception:
         pass
+
+for pkg in ["certifi", "xgboost", "lightgbm", "catboost", "shap"]:
+    try:
+        datas += collect_data_files(pkg)
+    except Exception:
+        pass
+
+# Bundle PaddleOCR / PaddlePaddle safely on supported architectures (macOS ARM64 / Windows x64 / Linux)
+try:
+    import paddleocr  # noqa: F401
+    for pkg in ["paddle", "paddleocr", "paddlex", "onnxruntime", "pyclipper", "shapely", "cv2", "pypdfium2", "yaml", "imagesize", "colorlog", "prettytable", "chardet", "ruamel", "ujson", "bidi"]:
+        try:
+            hiddenimports += collect_submodules(pkg, filter=_non_test_submodule)
+        except Exception:
+            pass
+    for pkg in ["paddle", "onnxruntime", "cv2", "pypdfium2"]:
+        try:
+            binaries += collect_dynamic_libs(pkg)
+        except Exception:
+            pass
+    for pkg in ["paddle", "paddleocr", "paddlex"]:
+        try:
+            datas += collect_data_files(pkg)
+        except Exception:
+            pass
+    for meta_pkg in [
+        "PyYAML", "aiohttp", "aistudio-sdk", "bce-python-sdk", "chardet", "colorlog",
+        "fastapi", "filelock", "huggingface-hub", "imagesize", "joblib", "langchain-core",
+        "lxml", "modelscope", "numpy", "onnxruntime", "opencv-contrib-python", "openpyxl",
+        "packaging", "paddleocr", "paddlepaddle", "paddlex", "pandas", "pillow",
+        "prettytable", "py-cpuinfo", "pyclipper", "pydantic", "pypdfium2", "python-bidi",
+        "python-docx", "python-pptx", "requests", "ruamel.yaml", "safetensors",
+        "scikit-learn", "scipy", "shapely", "starlette", "tqdm", "typing-extensions",
+        "ujson", "uvicorn", "yarl",
+    ]:
+        try:
+            datas += copy_metadata(meta_pkg)
+        except Exception:
+            pass
+except Exception:
+    pass
 
 a = Analysis(
     [os.path.join(backend_dir, "desktop_entry.py")],

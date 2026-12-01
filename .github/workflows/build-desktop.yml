@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/native-desktop
+      - release/agentix-production-stabilization
     tags:
       - 'v*'
   pull_request:
@@ -64,26 +65,35 @@ jobs:
         with:
           targets: ${{ matrix.platform.target }}
 
+      - name: Run Backend Verification Tests
+        shell: bash
+        run: |
+          cd backend
+          PYTHONPATH=. python -m pytest tests/test_desktop_sidecar.py tests/test_phase2_desktop_auth_keychain.py tests/test_phase4_keychain_ollama_streaming.py tests/test_phase5_multimodal_chat.py tests/test_phase7_automl_reports_kg.py tests/test_phase8_backup_restore.py tests/test_automl_engine.py tests/test_brutal_qa_negative_paths.py -v
+          cd ..
+
       - name: Build Python Sidecar (macOS)
         if: runner.os == 'macOS'
         run: |
           chmod +x packaging/pyinstaller/build_backend.sh
           ./packaging/pyinstaller/build_backend.sh
-          # Sign sidecar ahead of Tauri bundling
           SIDECAR="desktop/src-tauri/bin/agentix-backend-${{ matrix.platform.target }}"
+          "$SIDECAR" --smoke-check
           codesign --force --options runtime --entitlements packaging/macos/entitlements.plist -s - "$SIDECAR"
 
       - name: Build Python Sidecar (Windows)
         if: runner.os == 'Windows'
         run: |
           packaging\pyinstaller\build_backend.bat
+          desktop\src-tauri\bin\agentix-backend-x86_64-pc-windows-msvc.exe --smoke-check
 
-      - name: Build Next.js Web Frontend & Shell
+      - name: Build Static Desktop Frontend Export
         shell: bash
         run: |
           cd frontend
-          npm install
-          NODE_TLS_REJECT_UNAUTHORIZED=0 npm run build
+          npm ci || npm install
+          npx tsc --noEmit
+          npm run build:desktop
           cd ..
 
       - name: Install Tauri CLI & Build Native Bundle

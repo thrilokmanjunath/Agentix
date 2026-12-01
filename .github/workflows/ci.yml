@@ -2,7 +2,7 @@ name: Agentix CI/CD
 
 on:
   push:
-    branches: [ main, feature/native-desktop ]
+    branches: [ main, feature/native-desktop, release/agentix-production-stabilization ]
   pull_request:
     branches: [ main ]
 
@@ -39,14 +39,14 @@ jobs:
       run: |
         cd backend
         python -m pip install --upgrade pip
-        pip install -r requirements.txt
-    - name: Run Auth & Core Pytest Suite
+        pip install -r requirements.txt pytest
+    - name: Run Full Backend Verification & Security Suite
       env:
         DATABASE_URL: postgresql://testuser:testpassword@localhost:5432/testdb
         REDIS_URL: redis://localhost:6379/0
       run: |
         cd backend
-        python -m pytest tests/test_auth_*.py tests/test_google_oauth.py tests/test_routes_auth_extended.py --ignore=tests/test_auth_session_regression.py -v
+        PYTHONPATH=. python -m pytest --ignore=tests/test_auth_session_regression.py -v
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -61,8 +61,9 @@ jobs:
       run: |
         cd frontend
         npm install
-    - name: TypeCheck & Build
+    - name: TypeCheck, Lint & Build
       run: |
         cd frontend
         npx tsc --noEmit
+        npm run lint
         npm run build
