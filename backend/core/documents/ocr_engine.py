@@ -39,6 +39,7 @@ def _get_ocr():
                 use_doc_orientation_classify=False,
                 use_doc_unwarping=False,
                 use_textline_orientation=False,
+                enable_mkldnn=False,
                 lang="en",
             )
             _OCR_INIT_ERROR = None
@@ -67,6 +68,7 @@ def _get_structure_engine():
                 use_formula_recognition=False,
                 use_chart_recognition=False,
                 use_seal_recognition=False,
+                enable_mkldnn=False,
                 lang="en",
             )
         except Exception as exc:
