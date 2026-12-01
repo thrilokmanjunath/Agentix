@@ -148,6 +148,9 @@ class AutoMLSummary(BaseModel):
     best_algorithm_id: Optional[str] = None
     best_score: float
     primary_metric: str
+    cv_folds: int = 3
+    attribution_method: Optional[str] = None
+    model_artifact_path: Optional[str] = None
     best_feature_importances: Optional[Dict[str, float]] = None
     leaderboard: List[CandidateEvaluationResult]
     recommended_candidates: List[CandidateRecommendation]

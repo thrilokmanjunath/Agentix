@@ -5,6 +5,7 @@ import { motion } from 'framer-motion';
 import { Server, Cpu, HardDrive, Zap, CheckCircle2, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { backendFetch } from '@/lib/backendClient';
 
 export default function MonitoringPage() {
   const [cpuPercent, setCpuPercent] = useState<number>(11.5);
@@ -22,7 +23,7 @@ export default function MonitoringPage() {
   const fetchHealth = async () => {
     setIsRefreshing(true);
     try {
-      const res = await fetch('/api/v1/platform/system-health');
+      const res = await backendFetch('/api/v1/platform/system-health');
       if (res.ok) {
         const json = await res.json();
         const d = json.data;

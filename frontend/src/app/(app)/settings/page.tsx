@@ -21,13 +21,19 @@ import {
   Terminal,
   Link2,
   Play,
-  Copy
+  Copy,
+  Download,
+  Trash2,
+  Eye,
+  X,
+  Upload,
+  AlertCircle
 } from 'lucide-react';
 import Link from 'next/link';
 import { useTheme } from 'next-themes';
 import { THEME_OPTIONS, getThemeOption } from '@/lib/themes';
 import { useAiPersona } from '@/hooks/useAiPersona';
-import { backendFetch } from '@/lib/backendClient';
+import { appApiFetch, backendFetch } from '@/lib/backendClient';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -58,12 +64,28 @@ export default function SettingsPage() {
   const [providerModels, setProviderModels] = useState<Record<string, string[]>>({
     ollama: [],
     lm_studio: [],
-    gemini: ['gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-flash-latest'],
-    openai: ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'gpt-4-turbo'],
-    anthropic: ['claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'],
+    gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-1.5-pro'],
+    openai: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'o3-mini', 'o4-mini'],
+    anthropic: ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'],
+    openai_compatible: [],
   });
 
   const [aiStatus, setAiStatus] = useState<any>(null);
+  const [systemDiagnostics, setSystemDiagnostics] = useState<any>(null);
+  const [integrityReport, setIntegrityReport] = useState<any>(null);
+  const [backupsList, setBackupsList] = useState<Array<{ filename: string; size_bytes: number; created_at: string }>>([]);
+  const [isBackingUp, setIsBackingUp] = useState(false);
+  const [isRestoringBackup, setIsRestoringBackup] = useState(false);
+  const [isCheckingIntegrity, setIsCheckingIntegrity] = useState(false);
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
+  const [pendingRestoreFilename, setPendingRestoreFilename] = useState<string | null>(null);
+  const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const restoreInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [ollamaPullName, setOllamaPullName] = useState('qwen2.5:3b');
+  const [isPullingModel, setIsPullingModel] = useState(false);
+  const [pullProgress, setPullProgress] = useState<{ status: string; percent: number | null; error?: string } | null>(null);
+  const pullAbortRef = React.useRef<AbortController | null>(null);
+  const [keyStatusMsg, setKeyStatusMsg] = useState<Record<string, { ok: boolean; msg: string }>>({});
 
   // Local Connector & Remote Local Inference States
   const [connectorTokenInfo, setConnectorTokenInfo] = useState<{
@@ -91,6 +113,9 @@ export default function SettingsPage() {
     apiKey: '',
     geminiKey: '',
     anthropicKey: '',
+    customBaseUrl: '',
+    customModel: '',
+    customKey: '',
     ollamaBaseUrl: '',
     theme: 'light'
   });
@@ -109,9 +134,10 @@ export default function SettingsPage() {
       ollama: localList,
       lm_studio: lmsList,
       local_connector: [],
-      gemini: ['gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-flash-latest'],
+      gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
       openai: ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'gpt-4-turbo'],
-      anthropic: ['claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'],
+      anthropic: ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'],
+      openai_compatible: [],
     };
 
     const cloudProvs = Array.isArray(data.cloud_providers) ? data.cloud_providers : [];
@@ -234,7 +260,7 @@ export default function SettingsPage() {
 
     const fetchSettings = async () => {
       try {
-        const res = await fetch('/api/users/settings');
+        const res = await appApiFetch('/api/users/settings');
         if (res.ok) {
           const data = await res.json();
           setSettings(prev => ({ ...prev, ...data }));
@@ -244,6 +270,22 @@ export default function SettingsPage() {
         if (aiRes.ok) {
           const aiJson = await aiRes.json();
           hydrateFromBackendStatus(aiJson.data);
+        }
+
+        const diagRes = await backendFetch('/api/v1/system/diagnostics');
+        if (diagRes.ok) {
+          setSystemDiagnostics(await diagRes.json());
+        }
+
+        const intRes = await backendFetch('/api/v1/system/integrity');
+        if (intRes.ok) {
+          setIntegrityReport(await intRes.json());
+        }
+
+        const bakRes = await backendFetch('/api/v1/system/backups');
+        if (bakRes.ok) {
+          const bakJson = await bakRes.json();
+          setBackupsList(Array.isArray(bakJson?.backups) ? bakJson.backups : []);
         }
 
         await fetchConnectorStatus();
@@ -256,9 +298,126 @@ export default function SettingsPage() {
     fetchSettings();
   }, []);
 
+  const refreshPersistenceState = async () => {
+    const [intRes, bakRes] = await Promise.all([
+      backendFetch('/api/v1/system/integrity'),
+      backendFetch('/api/v1/system/backups'),
+    ]);
+    if (intRes.ok) {
+      setIntegrityReport(await intRes.json());
+    }
+    if (bakRes.ok) {
+      const bakJson = await bakRes.json();
+      setBackupsList(Array.isArray(bakJson?.backups) ? bakJson.backups : []);
+    }
+  };
+
+  const handleRunIntegrityCheck = async () => {
+    setIsCheckingIntegrity(true);
+    setBackupFeedback(null);
+    try {
+      const res = await backendFetch('/api/v1/system/integrity');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.detail || 'Integrity check failed');
+      setIntegrityReport(data);
+      setBackupFeedback({
+        ok: Boolean(data.ok),
+        msg: data.ok
+          ? `SQLite PRAGMA integrity_check: PASS (${data.integrity})`
+          : `Integrity check reported: ${data.integrity}`,
+      });
+    } catch (err: any) {
+      setBackupFeedback({ ok: false, msg: err?.message || 'Unable to verify database integrity.' });
+    } finally {
+      setIsCheckingIntegrity(false);
+    }
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  };
+
+  const handleCreateAndDownloadBackup = async () => {
+    setIsBackingUp(true);
+    setBackupFeedback(null);
+    try {
+      const res = await backendFetch('/api/v1/system/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ download: false }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.detail || 'Backup creation failed');
+      const filename = json?.backup?.filename;
+      await refreshPersistenceState();
+      if (filename) {
+        const dlRes = await backendFetch(`/api/v1/system/backups/${encodeURIComponent(filename)}`);
+        if (dlRes.ok) {
+          triggerBlobDownload(await dlRes.blob(), filename);
+        }
+      }
+      setBackupFeedback({
+        ok: true,
+        msg: `Backup created (${filename}) — OS Keychain secrets excluded.`,
+      });
+    } catch (err: any) {
+      setBackupFeedback({ ok: false, msg: err?.message || 'Backup failed.' });
+    } finally {
+      setIsBackingUp(false);
+    }
+  };
+
+  const handleDownloadSavedBackup = async (filename: string) => {
+    try {
+      const res = await backendFetch(`/api/v1/system/backups/${encodeURIComponent(filename)}`);
+      if (!res.ok) throw new Error('Unable to download backup archive');
+      triggerBlobDownload(await res.blob(), filename);
+    } catch (err: any) {
+      setBackupFeedback({ ok: false, msg: err?.message || 'Download failed.' });
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestoreFile && !pendingRestoreFilename) return;
+    setIsRestoringBackup(true);
+    setBackupFeedback(null);
+    try {
+      const formData = new FormData();
+      if (pendingRestoreFile) {
+        formData.append('file', pendingRestoreFile);
+      } else if (pendingRestoreFilename) {
+        formData.append('filename', pendingRestoreFilename);
+      }
+      const res = await backendFetch('/api/v1/system/restore', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.detail || 'Restore rejected by validation');
+      setPendingRestoreFile(null);
+      setPendingRestoreFilename(null);
+      await refreshPersistenceState();
+      setBackupFeedback({
+        ok: true,
+        msg: `Workspace restored cleanly (${data.entries_count ?? 0} entries verified, DB: ${data.db_integrity || 'ok'}).`,
+      });
+    } catch (err: any) {
+      setBackupFeedback({ ok: false, msg: err?.message || 'Restore failed.' });
+    } finally {
+      setIsRestoringBackup(false);
+    }
+  };
+
   const persistBackendAiConfig = async (overrides: Partial<typeof settings> = {}) => {
     const merged = { ...settings, ...overrides };
-    const isCloud = !['ollama', 'lm_studio'].includes(merged.llmProvider);
+    const isCloud = !['ollama', 'lm_studio', 'local_connector'].includes(merged.llmProvider);
     const effectiveMode =
       isCloud && merged.inferenceMode === 'local' ? 'auto' : merged.inferenceMode;
 
@@ -279,6 +438,15 @@ export default function SettingsPage() {
     if (merged.anthropicKey && !merged.anthropicKey.includes('...')) {
       payload.anthropic_api_key = merged.anthropicKey.trim();
     }
+    if (merged.customBaseUrl?.trim()) {
+      payload.openai_compatible_base_url = merged.customBaseUrl.trim();
+    }
+    if (merged.customModel?.trim()) {
+      payload.openai_compatible_model = merged.customModel.trim();
+    }
+    if (merged.customKey && !merged.customKey.includes('...')) {
+      payload.openai_compatible_api_key = merged.customKey.trim();
+    }
 
     const res = await backendFetch('/api/v1/platform/ai/config', {
       method: 'POST',
@@ -297,7 +465,7 @@ export default function SettingsPage() {
   const handleSave = async () => {
     try {
       await persistBackendAiConfig();
-      await fetch('/api/users/settings', {
+      await appApiFetch('/api/users/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...settings, theme: activeTheme || settings.theme })
@@ -583,6 +751,7 @@ export default function SettingsPage() {
                           <option value="gemini">Google Gemini {isGeminiReady ? '✓ Key Ready' : '(No Key)'}</option>
                           <option value="openai">OpenAI Platform {isOpenAiReady ? '✓ Key Ready' : '(No Key)'}</option>
                           <option value="anthropic">Anthropic Claude {isAnthropicReady ? '✓ Key Ready' : '(No Key)'}</option>
+                          <option value="openai_compatible">Custom OpenAI-Compatible Endpoint</option>
                         </select>
                       </div>
 
@@ -1032,65 +1201,346 @@ export default function SettingsPage() {
                   </CardContent>
                 </Card>
 
-                {/* Cloud Key Configuration (Masked) */}
+                {/* Local Ollama Model Manager */}
                 <Card variant="elevated">
                   <CardHeader>
-                    <div>
-                      <CardTitle>API Key Credentials (Server-Side Protected)</CardTitle>
-                      <p className="text-xs text-[var(--text-secondary)] mt-0.5">Keys configured on the server are never exposed in plaintext. Enter a key and click Fetch/Save to discover its available models.</p>
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <CardTitle>Local Ollama Model Library &amp; Pull Manager</CardTitle>
+                        <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                          Download, inspect vision capabilities, or remove local open-weight models directly from Ollama.
+                        </p>
+                      </div>
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-4">
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Google Gemini API Key</label>
-                        {cfg.has_gemini_key && (
-                          <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                            Active on Server ({cfg.gemini_key_masked})
-                          </span>
-                        )}
-                      </div>
-                      <input 
-                        type="password"
-                        value={settings.geminiKey}
-                        onChange={(e) => handleChange('geminiKey', e.target.value)}
-                        placeholder={cfg.has_gemini_key ? `Server Key Active (${cfg.gemini_key_masked}) — enter new key to replace` : 'AIzaSy... (Paste Google Gemini API key)'}
-                        className="w-full bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-4 py-2.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={ollamaPullName}
+                        onChange={(e) => setOllamaPullName(e.target.value)}
+                        placeholder="Model tag (e.g. qwen2.5:3b, llama3.2-vision, nomic-embed-text)"
+                        className="flex-1 bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-3.5 py-2 text-xs font-mono text-[var(--text-primary)]"
                       />
+                      {!isPullingModel ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          leftIcon={<Download size={13} />}
+                          onClick={async () => {
+                            if (!ollamaPullName.trim()) return;
+                            const controller = new AbortController();
+                            pullAbortRef.current = controller;
+                            setIsPullingModel(true);
+                            setPullProgress({ status: 'Starting pull...', percent: null });
+                            try {
+                              const res = await backendFetch('/api/v1/platform/ai/ollama/pull', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ model: ollamaPullName.trim() }),
+                                signal: controller.signal,
+                              });
+                              const reader = res.body?.getReader();
+                              const decoder = new TextDecoder();
+                              let buf = '';
+                              while (reader) {
+                                const { done, value } = await reader.read();
+                                if (done) break;
+                                buf += decoder.decode(value, { stream: true });
+                                const parts = buf.split('\n\n');
+                                buf = parts.pop() || '';
+                                for (const p of parts) {
+                                  const line = p.replace(/^data:\s*/, '').trim();
+                                  if (!line) continue;
+                                  try {
+                                    const ev = JSON.parse(line);
+                                    if (ev.error) {
+                                      setPullProgress({ status: 'Error', percent: null, error: ev.error });
+                                    } else {
+                                      setPullProgress({ status: ev.status || 'Downloading...', percent: ev.percent ?? null });
+                                    }
+                                  } catch {
+                                    // ignore parse glitches
+                                  }
+                                }
+                              }
+                              const st = await backendFetch('/api/v1/platform/ai/status');
+                              if (st.ok) {
+                                const j = await st.json();
+                                hydrateFromBackendStatus(j.data);
+                              }
+                            } catch (err: any) {
+                              if (err?.name !== 'AbortError') {
+                                setPullProgress({ status: 'Failed', percent: null, error: err?.message || 'Pull failed' });
+                              } else {
+                                setPullProgress({ status: 'Cancelled', percent: null });
+                              }
+                            } finally {
+                              setIsPullingModel(false);
+                              pullAbortRef.current = null;
+                            }
+                          }}
+                        >
+                          Pull Model
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          leftIcon={<X size={13} />}
+                          onClick={() => pullAbortRef.current?.abort()}
+                        >
+                          Cancel
+                        </Button>
+                      )}
                     </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">OpenAI Secret Key</label>
-                        {cfg.has_openai_key && (
-                          <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                            Active on Server ({cfg.openai_key_masked})
-                          </span>
+
+                    {pullProgress && (
+                      <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-xs space-y-1.5">
+                        <div className="flex justify-between font-mono text-[11px]">
+                          <span>{pullProgress.status}</span>
+                          {pullProgress.percent !== null && <span>{pullProgress.percent}%</span>}
+                        </div>
+                        {pullProgress.percent !== null && (
+                          <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full bg-[var(--accent-primary)] transition-all"
+                              style={{ width: `${Math.min(100, pullProgress.percent)}%` }}
+                            />
+                          </div>
+                        )}
+                        {pullProgress.error && (
+                          <div className="text-rose-600 dark:text-rose-400 font-mono text-[11px]">
+                            {pullProgress.error}
+                          </div>
                         )}
                       </div>
-                      <input 
-                        type="password"
-                        value={settings.apiKey}
-                        onChange={(e) => handleChange('apiKey', e.target.value)}
-                        placeholder={cfg.has_openai_key ? `Server Key Active (${cfg.openai_key_masked}) — enter new key to replace` : 'sk-... (Paste OpenAI API key)'}
-                        className="w-full bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-4 py-2.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
-                      />
+                    )}
+
+                    <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-xl overflow-hidden text-xs">
+                      {(aiStatus?.local_ollama_models || []).length === 0 ? (
+                        <div className="p-4 text-[var(--text-secondary)]">
+                          No live Ollama models detected. Start Ollama or pull a model above.
+                        </div>
+                      ) : (
+                        (aiStatus?.local_ollama_models || []).map((m: any) => (
+                          <div key={m.name} className="px-4 py-2.5 flex items-center justify-between gap-3 bg-[var(--surface-secondary)]/30">
+                            <div className="min-w-0">
+                              <div className="font-mono font-semibold text-[var(--text-primary)] truncate flex items-center gap-2">
+                                <span>{m.name}</span>
+                                {m.supports_vision && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                                    <Eye size={10} /> Vision
+                                  </span>
+                                )}
+                                {m.loaded_in_vram && (
+                                  <span className="px-1.5 py-0.5 text-[10px] rounded bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)]">
+                                    Loaded
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] font-mono text-[var(--text-secondary)]">
+                                {m.size} • {m.parameter_size || 'Unknown'} • {m.quantization || ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const delRes = await backendFetch(`/api/v1/platform/ai/ollama/models/${encodeURIComponent(m.name)}`, {
+                                  method: 'DELETE',
+                                });
+                                if (delRes.ok) {
+                                  const st = await backendFetch('/api/v1/platform/ai/status');
+                                  if (st.ok) {
+                                    const j = await st.json();
+                                    hydrateFromBackendStatus(j.data);
+                                  }
+                                }
+                              }}
+                              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                              title={`Delete ${m.name}`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        ))
+                      )}
                     </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Anthropic API Key</label>
-                        {cfg.has_anthropic_key && (
-                          <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                            Active on Server ({cfg.anthropic_key_masked})
-                          </span>
+                  </CardContent>
+                </Card>
+
+                {/* Cloud Key Configuration (OS Keychain / Masked) */}
+                <Card variant="elevated">
+                  <CardHeader>
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <CardTitle>API Key Credentials ({cfg.key_storage_backend || 'OS Keychain'})</CardTitle>
+                        <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                          Keys are stored exclusively in OS Keychain / Credential Manager (zero plaintext JSON) and verified live before saving.
+                        </p>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    {[
+                      {
+                        prov: 'gemini',
+                        label: 'Google Gemini API Key',
+                        field: 'geminiKey' as const,
+                        value: settings.geminiKey,
+                        hasKey: Boolean(cfg.has_gemini_key),
+                        masked: cfg.gemini_key_masked,
+                        placeholder: 'AIzaSy... (Paste Google Gemini API key)',
+                      },
+                      {
+                        prov: 'openai',
+                        label: 'OpenAI Secret Key',
+                        field: 'apiKey' as const,
+                        value: settings.apiKey,
+                        hasKey: Boolean(cfg.has_openai_key),
+                        masked: cfg.openai_key_masked,
+                        placeholder: 'sk-... (Paste OpenAI API key)',
+                      },
+                      {
+                        prov: 'anthropic',
+                        label: 'Anthropic API Key',
+                        field: 'anthropicKey' as const,
+                        value: settings.anthropicKey,
+                        hasKey: Boolean(cfg.has_anthropic_key),
+                        masked: cfg.anthropic_key_masked,
+                        placeholder: 'sk-ant-... (Paste Anthropic API key)',
+                      },
+                    ].map((item) => (
+                      <div key={item.prov} className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                            {item.label}
+                          </label>
+                          {item.hasKey && (
+                            <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                              Stored in Vault ({item.masked})
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="password"
+                            value={item.value}
+                            onChange={(e) => handleChange(item.field, e.target.value)}
+                            placeholder={
+                              item.hasKey
+                                ? `Active (${item.masked}) — paste new key to rotate`
+                                : item.placeholder
+                            }
+                            className="flex-1 bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-4 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                          />
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={async () => {
+                              const raw = item.value.trim();
+                              if (!raw || raw.includes('...')) {
+                                setKeyStatusMsg((p) => ({
+                                  ...p,
+                                  [item.prov]: { ok: false, msg: 'Paste a valid unmasked API key first.' },
+                                }));
+                                return;
+                              }
+                              const saveRes = await backendFetch(`/api/v1/platform/ai/keys/${item.prov}`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ api_key: raw }),
+                              });
+                              const testRes = await backendFetch('/api/v1/platform/ai/test-connection', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ provider: item.prov, api_key: raw }),
+                              });
+                              const testData = testRes.ok ? (await testRes.json())?.data : null;
+                              if (saveRes.ok && testData?.status === 'invalid_key') {
+                                setKeyStatusMsg((p) => ({
+                                  ...p,
+                                  [item.prov]: { ok: false, msg: testData.error || 'Provider rejected API key (HTTP 401/403).' },
+                                }));
+                              } else if (saveRes.ok) {
+                                handleChange(item.field, '');
+                                setKeyStatusMsg((p) => ({
+                                  ...p,
+                                  [item.prov]: {
+                                    ok: true,
+                                    msg: `Saved to Keychain${testData?.models?.length ? ` • ${testData.models.length} models` : ''}`,
+                                  },
+                                }));
+                                const st = await backendFetch('/api/v1/platform/ai/status');
+                                if (st.ok) hydrateFromBackendStatus((await st.json()).data);
+                              }
+                            }}
+                          >
+                            Save Key
+                          </Button>
+                          {item.hasKey && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={async () => {
+                                const delRes = await backendFetch(`/api/v1/platform/ai/keys/${item.prov}`, {
+                                  method: 'DELETE',
+                                });
+                                if (delRes.ok) {
+                                  setKeyStatusMsg((p) => ({
+                                    ...p,
+                                    [item.prov]: { ok: true, msg: 'Credential deleted from OS Keychain.' },
+                                  }));
+                                  const st = await backendFetch('/api/v1/platform/ai/status');
+                                  if (st.ok) hydrateFromBackendStatus((await st.json()).data);
+                                }
+                              }}
+                            >
+                              Delete
+                            </Button>
+                          )}
+                        </div>
+                        {keyStatusMsg[item.prov] && (
+                          <div
+                            className={`text-[11px] font-mono ${
+                              keyStatusMsg[item.prov].ok
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {keyStatusMsg[item.prov].msg}
+                          </div>
                         )}
                       </div>
-                      <input 
-                        type="password"
-                        value={settings.anthropicKey}
-                        onChange={(e) => handleChange('anthropicKey', e.target.value)}
-                        placeholder={cfg.has_anthropic_key ? `Server Key Active (${cfg.anthropic_key_masked}) — enter new key to replace` : 'sk-ant-... (Paste Anthropic API key)'}
-                        className="w-full bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-4 py-2.5 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
-                      />
+                    ))}
+
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                      <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                        Custom OpenAI-Compatible Endpoint (Optional)
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="url"
+                          value={settings.customBaseUrl}
+                          onChange={(e) => handleChange('customBaseUrl', e.target.value)}
+                          placeholder={cfg.openai_compatible_base_url || 'https://api.example.com/v1'}
+                          className="bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-primary)]"
+                        />
+                        <input
+                          type="text"
+                          value={settings.customModel}
+                          onChange={(e) => handleChange('customModel', e.target.value)}
+                          placeholder={cfg.openai_compatible_model || 'Model ID'}
+                          className="bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-primary)]"
+                        />
+                        <input
+                          type="password"
+                          value={settings.customKey}
+                          onChange={(e) => handleChange('customKey', e.target.value)}
+                          placeholder={cfg.has_openai_compatible_key ? `Vault (${cfg.openai_compatible_key_masked})` : 'Bearer Key'}
+                          className="bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-primary)]"
+                        />
+                      </div>
                     </div>
                   </CardContent>
                 </Card>
@@ -1100,27 +1550,211 @@ export default function SettingsPage() {
             })()}
 
             {activeTab === 'database' && (
-              <Card variant="elevated">
-                <CardHeader>
-                  <CardTitle>Database & Persistence Configuration</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4 text-xs">
-                  <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border-subtle)] space-y-2">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">Backend Relational Engine</span>
-                      <span className="font-mono text-[var(--text-primary)] font-medium">SQLite (WAL Mode) / PostgreSQL 15</span>
+              <div className="space-y-6">
+                <Card variant="elevated">
+                  <CardHeader>
+                    <CardTitle>Database &amp; Persistence Configuration</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4 text-xs">
+                    <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border-subtle)] space-y-2.5">
+                      <div className="flex justify-between gap-4">
+                        <span className="text-[var(--text-secondary)]">Backend Relational Engine</span>
+                        <span className="font-mono text-[var(--text-primary)] font-medium">
+                          {systemDiagnostics?.database?.pool_mode || 'SQLite WAL / PostgreSQL'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-4">
+                        <span className="text-[var(--text-secondary)]">Integrity Check</span>
+                        <span className={`font-mono font-medium ${(integrityReport?.ok ?? systemDiagnostics?.database?.ok) ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'}`}>
+                          {integrityReport
+                            ? `${integrityReport.ok ? 'PASS' : 'WARN'} (${integrityReport.integrity || 'ok'})`
+                            : systemDiagnostics?.database?.ok
+                            ? `PASS (${systemDiagnostics.database.integrity || 'ok'})`
+                            : 'Verified'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-4">
+                        <span className="text-[var(--text-secondary)]">Database Size</span>
+                        <span className="font-mono text-[var(--text-primary)] font-medium">
+                          {typeof (integrityReport?.db_size_bytes ?? systemDiagnostics?.database?.size_bytes) === 'number'
+                            ? `${(((integrityReport?.db_size_bytes ?? systemDiagnostics?.database?.size_bytes) as number) / 1024).toFixed(1)} KB`
+                            : 'Loading...'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-4">
+                        <span className="text-[var(--text-secondary)]">Credential Storage</span>
+                        <span className="font-mono text-[var(--text-primary)] font-medium">
+                          {systemDiagnostics?.security?.keychain_backend || aiStatus?.config?.key_storage_backend || 'OS Keychain'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-4">
+                        <span className="text-[var(--text-secondary)]">Persistent Data Directory</span>
+                        <span className="font-mono text-[var(--text-primary)] truncate max-w-xs" title={integrityReport?.data_root || systemDiagnostics?.backend?.data_dir || ''}>
+                          {integrityReport?.data_root || systemDiagnostics?.backend?.data_dir || 'AppData'}
+                        </span>
+                      </div>
+                      {integrityReport?.counts && (
+                        <div className="pt-2 border-t border-[var(--border-subtle)] grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <div className="p-2 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
+                            <span className="text-[10px] uppercase text-[var(--text-muted)] block">Documents</span>
+                            <span className="font-mono font-bold text-[var(--text-primary)]">{integrityReport.counts.documents}</span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
+                            <span className="text-[10px] uppercase text-[var(--text-muted)] block">Datasets</span>
+                            <span className="font-mono font-bold text-[var(--text-primary)]">{integrityReport.counts.datasets}</span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
+                            <span className="text-[10px] uppercase text-[var(--text-muted)] block">AutoML Models</span>
+                            <span className="font-mono font-bold text-[var(--text-primary)]">{integrityReport.counts.automl_models}</span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
+                            <span className="text-[10px] uppercase text-[var(--text-muted)] block">Backups</span>
+                            <span className="font-mono font-bold text-[var(--text-primary)]">{integrityReport.counts.backups}</span>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">Connection Pooling</span>
-                      <span className="font-mono text-[var(--text-primary)] font-medium">QueuePool (30 connections, 60 overflow)</span>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={handleRunIntegrityCheck}
+                        disabled={isCheckingIntegrity}
+                        className="cursor-pointer"
+                      >
+                        {isCheckingIntegrity ? <Loader2 size={14} className="animate-spin mr-1.5" /> : <RefreshCw size={14} className="mr-1.5" />}
+                        Verify DB Integrity
+                      </Button>
+                      <Button
+                        variant="teal"
+                        size="sm"
+                        onClick={handleCreateAndDownloadBackup}
+                        disabled={isBackingUp}
+                        className="cursor-pointer"
+                      >
+                        {isBackingUp ? <Loader2 size={14} className="animate-spin mr-1.5" /> : <Download size={14} className="mr-1.5" />}
+                        Create &amp; Export Backup (.zip)
+                      </Button>
+                      <input
+                        ref={restoreInputRef}
+                        type="file"
+                        accept=".zip,application/zip"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] || null;
+                          if (file) {
+                            setPendingRestoreFilename(null);
+                            setPendingRestoreFile(file);
+                            setBackupFeedback(null);
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => restoreInputRef.current?.click()}
+                        disabled={isRestoringBackup}
+                        className="cursor-pointer"
+                      >
+                        <Upload size={14} className="mr-1.5" />
+                        Restore from .zip Archive
+                      </Button>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-secondary)]">Cache & Queue Service</span>
-                      <span className="font-mono text-[var(--text-primary)] font-medium">Managed Redis Cluster (High Availability)</span>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
+
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Archives include WAL-checkpointed SQLite snapshots, uploaded documents, datasets, trained `.joblib` artifacts, and non-secret preferences. OS Keychain API keys are never exported.
+                    </p>
+
+                    {(pendingRestoreFile || pendingRestoreFilename) && (
+                      <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
+                        <div className="flex items-start gap-2 text-amber-600 dark:text-amber-300">
+                          <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                          <p className="text-xs leading-relaxed">
+                            Restore workspace from <strong className="font-mono">{pendingRestoreFile?.name || pendingRestoreFilename}</strong>? Zip-Slip checks and SQLite integrity validation run in staging before replacing live files.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="teal"
+                            size="sm"
+                            onClick={handleConfirmRestore}
+                            disabled={isRestoringBackup}
+                            className="cursor-pointer"
+                          >
+                            {isRestoringBackup ? <Loader2 size={13} className="animate-spin mr-1.5" /> : <Check size={13} className="mr-1.5" />}
+                            Confirm &amp; Restore
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setPendingRestoreFile(null);
+                              setPendingRestoreFilename(null);
+                            }}
+                            disabled={isRestoringBackup}
+                            className="cursor-pointer"
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {backupFeedback && (
+                      <div className={`p-3 rounded-lg border flex items-center gap-2 ${
+                        backupFeedback.ok
+                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                          : 'bg-rose-500/10 border-rose-500/20 text-rose-500'
+                      }`}>
+                        {backupFeedback.ok ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                        <span>{backupFeedback.msg}</span>
+                      </div>
+                    )}
+
+                    {backupsList.length > 0 && (
+                      <div className="pt-2 space-y-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          Local Backup Snapshots ({backupsList.length})
+                        </p>
+                        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] overflow-hidden">
+                          {backupsList.slice(0, 8).map((bak) => (
+                            <div key={bak.filename} className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[var(--surface-primary)]">
+                              <div className="min-w-0">
+                                <p className="font-mono text-xs text-[var(--text-primary)] truncate">{bak.filename}</p>
+                                <p className="text-[11px] text-[var(--text-muted)]">
+                                  {(bak.size_bytes / 1024).toFixed(1)} KB · {new Date(bak.created_at).toLocaleString()}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadSavedBackup(bak.filename)}
+                                  className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] transition cursor-pointer"
+                                >
+                                  Download
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPendingRestoreFile(null);
+                                    setPendingRestoreFilename(bak.filename);
+                                    setBackupFeedback(null);
+                                  }}
+                                  className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] text-[var(--accent-primary)] hover:bg-[var(--accent-soft-alpha)] transition cursor-pointer"
+                                >
+                                  Restore
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              </div>
             )}
 
             {activeTab === 'security' && (

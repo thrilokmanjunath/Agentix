@@ -16,6 +16,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { usePlatformStore } from '@/store/platformStore';
+import { backendFetch } from '@/lib/backendClient';
 import {
   BarChart,
   Bar,
@@ -136,16 +137,35 @@ export default function ReportsPage() {
             <Printer className="w-4 h-4 mr-2" />
             Print
           </Button>
-          <Button 
-            variant="teal" 
-            size="sm"
-            onClick={() => {
-              alert("Executive Dossier exported to secure PDF format.");
-            }}
-          >
-            <Download className="w-4 h-4 mr-2" />
-            Export PDF
-          </Button>
+          {(['pdf', 'markdown', 'json', 'csv'] as const).map((fmt) => (
+            <Button
+              key={fmt}
+              variant={fmt === 'pdf' ? 'teal' : 'outline'}
+              size="sm"
+              onClick={async () => {
+                if (!datasetName) return;
+                const res = await backendFetch('/api/v1/platform/reports/export', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ dataset_name: datasetName, format: fmt }),
+                });
+                if (!res.ok) return;
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                const ext = fmt === 'markdown' ? 'md' : fmt;
+                a.download = `${datasetName.replace(/\.[^.]+$/, '')}_executive_report.${ext}`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              <Download className="w-4 h-4 mr-1.5" />
+              {fmt === 'pdf' ? 'Export PDF' : fmt.toUpperCase()}
+            </Button>
+          ))}
         </div>
       </div>
 
@@ -164,7 +184,7 @@ export default function ReportsPage() {
             <div><span className="text-[var(--text-muted)] font-semibold">PROBLEM:</span> {automlData?.problem_type?.toUpperCase() || 'CLASSIFICATION'}</div>
             <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>AIR-GAPPED AUDITED</span>
+              <span>LOCAL VERIFIED</span>
             </div>
           </div>
 
@@ -218,7 +238,7 @@ export default function ReportsPage() {
                     </p>
                     <div className="flex items-baseline gap-2">
                       <span className="text-2xl font-bold font-mono text-[var(--text-primary)]">
-                        {typeof model.score === 'number' ? model.score.toFixed(4) : (model.score || '0.9420')}
+                        {typeof model.score === 'number' ? model.score.toFixed(4) : (model.score ?? 'N/A')}
                       </span>
                       <span className="text-xs font-mono text-[var(--text-secondary)] font-semibold">
                         {isRegression ? 'R²' : 'ACC'}

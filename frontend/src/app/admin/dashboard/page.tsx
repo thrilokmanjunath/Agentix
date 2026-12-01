@@ -19,6 +19,7 @@ import {
   Timer
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { backendFetch } from '@/lib/backendClient';
 
 interface StageMetric {
   agent_name: string;
@@ -102,10 +103,10 @@ export default function AdminDashboardPage() {
     setIsRefreshing(true);
     try {
       const [healthRes, benchRes, activityRes, metricsRes] = await Promise.allSettled([
-        fetch('/api/v1/platform/system-health'),
-        fetch('/api/v1/platform/benchmark-stats'),
-        fetch('/api/v1/platform/recent-activity'),
-        fetch('/api/v1/platform/dashboard-metrics'),
+        backendFetch('/api/v1/platform/system-health'),
+        backendFetch('/api/v1/platform/benchmark-stats'),
+        backendFetch('/api/v1/platform/recent-activity'),
+        backendFetch('/api/v1/platform/dashboard-metrics'),
       ]);
 
       if (healthRes.status === 'fulfilled' && healthRes.value.ok) {

@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Network, Loader2, Sparkles, Layers } from 'lucide-react';
 import { usePlatformStore } from '@/store/platformStore';
+import { backendFetch } from '@/lib/backendClient';
 import { useAiPersona } from '@/hooks/useAiPersona';
 import Link from 'next/link';
 import {
@@ -98,7 +99,7 @@ export default function KnowledgeGraphPage() {
       graphNodes.push({
         id: 'automl',
         position: { x: 700, y: 220 },
-        data: { label: `🤖 AutoML Engine\n${currentAutoML.problem_type || 'ML'}: ${currentAutoML.best_model || 'CatBoost'}` },
+        data: { label: `🤖 AutoML Engine\n${currentAutoML.problem_type || 'Tabular'}: ${currentAutoML.best_model || 'Pipeline Ready'}` },
         style: { 
           background: '#231804', 
           border: '1px solid #f59e0b', 
@@ -122,10 +123,11 @@ export default function KnowledgeGraphPage() {
       // Leaderboard models
       (currentAutoML.leaderboard || []).slice(0, 4).forEach((model: any, i: number) => {
         const nodeId = `model-${i}`;
+        const scoreVal = typeof model.score === 'number' ? model.score : (typeof model.accuracy === 'number' ? model.accuracy : null);
         graphNodes.push({
           id: nodeId,
           position: { x: 550 + i * 180, y: 390 },
-          data: { label: `🏆 ${model.model || `Model ${i+1}`}\nScore: ${(model.score || model.accuracy || 0.942).toFixed(3)}` },
+          data: { label: `🏆 ${model.model || `Model ${i+1}`}\nScore: ${scoreVal !== null ? scoreVal.toFixed(3) : 'N/A'}` },
           style: { 
             background: i === 0 ? '#1e1136' : '#0f172a', 
             border: `1px solid ${i === 0 ? '#a855f7' : '#334155'}`, 
@@ -147,6 +149,41 @@ export default function KnowledgeGraphPage() {
       });
     }
 
+    // Real backend Document / Pipeline / Conversation entities
+    try {
+      const kgRes = await backendFetch('/api/v1/platform/knowledge-graph');
+      if (kgRes.ok) {
+        const kgJson = await kgRes.json();
+        const docNodes = (kgJson?.data?.nodes || []).filter((n: any) => n.kind === 'document' || n.kind === 'conversation');
+        docNodes.slice(0, 5).forEach((dn: any, idx: number) => {
+          graphNodes.push({
+            id: dn.id,
+            position: { x: 60 + idx * 175, y: 540 },
+            data: { label: dn.label },
+            style: {
+              background: '#18181b',
+              border: '1px solid #52525b',
+              color: '#f4f4f5',
+              padding: '10px 14px',
+              borderRadius: '10px',
+              fontSize: '11px',
+              whiteSpace: 'pre-line' as any,
+            },
+          });
+          if (datasetName && graphNodes.some((x) => x.id === 'dataset')) {
+            graphEdges.push({
+              id: `e-kg-${dn.id}`,
+              source: 'dataset',
+              target: dn.id,
+              style: { stroke: '#71717a', strokeDasharray: '4 4' },
+            });
+          }
+        });
+      }
+    } catch {
+      // ignore optional KG edge hydration error
+    }
+
     // Experiment run nodes from history
     const runs = historyData?.runs || [];
     runs.slice(0, 5).forEach((run: any, i: number) => {
@@ -154,7 +191,7 @@ export default function KnowledgeGraphPage() {
       graphNodes.push({
         id: nodeId,
         position: { x: 60 + i * 150, y: 420 },
-        data: { label: `🧪 ${run.dataset || run.name || `Exp #${i + 1}`}\n${run.model || 'Verified'}` },
+        data: { label: `🧪 ${run.dataset_name || run.dataset || run.name || `Exp #${i + 1}`}\n${run.best_model || run.model || run.status || 'Recorded'}` },
         style: { 
           background: '#082f49', 
           border: '1px solid #0284c7', 

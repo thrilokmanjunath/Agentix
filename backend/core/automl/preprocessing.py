@@ -1,16 +1,17 @@
 """
 Agentix AutoML Engine - Leak-Free Preprocessing Pipeline
-Prepares tabular data with strict train-only fitting for scalers, imputers,
-and encoders to prevent test data contamination and feature leakage.
+Prepares tabular data with strict train-only fitting for encoders, imputers,
+and scalers to prevent test data contamination and feature leakage.
 """
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split, StratifiedKFold, KFold, TimeSeriesSplit
-from sklearn.preprocessing import StandardScaler, LabelEncoder
 from sklearn.impute import SimpleImputer
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder, StandardScaler
+
 from core.automl.types import TaskType
 
 logger = logging.getLogger("agentix_v2")
@@ -27,9 +28,14 @@ class PreprocessedSplit:
         y_test: Optional[np.ndarray],
         feature_names: List[str],
         scaler: Optional[StandardScaler] = None,
+        imputer: Optional[SimpleImputer] = None,
         label_encoder: Optional[LabelEncoder] = None,
         target_scaler: Optional[StandardScaler] = None,
         classes: Optional[List[Any]] = None,
+        raw_columns: Optional[List[str]] = None,
+        encoding_spec: Optional[Dict[str, Any]] = None,
+        raw_X_train: Optional[pd.DataFrame] = None,
+        raw_X_test: Optional[pd.DataFrame] = None,
     ):
         self.X_train = X_train
         self.X_test = X_test
@@ -37,15 +43,20 @@ class PreprocessedSplit:
         self.y_test = y_test
         self.feature_names = feature_names
         self.scaler = scaler
+        self.imputer = imputer
         self.label_encoder = label_encoder
         self.target_scaler = target_scaler
         self.classes = classes
+        self.raw_columns = raw_columns or list(feature_names)
+        self.encoding_spec = encoding_spec or {}
+        self.raw_X_train = raw_X_train
+        self.raw_X_test = raw_X_test
 
 
 class LeakFreePreprocessor:
     """
     Transforms raw datasets into model-ready tensors while strictly enforcing
-    data partition hygiene: all transformations fit on training data only.
+    data partition hygiene: all encoders, imputers, and scalers fit on training data only.
     """
 
     def __init__(self, test_size: float = 0.2, random_state: int = 42):
@@ -67,6 +78,109 @@ class LeakFreePreprocessor:
         )
 
     @staticmethod
+    def fit_transform_fold(
+        X_train_raw: pd.DataFrame,
+        X_val_raw: pd.DataFrame,
+    ) -> Tuple[np.ndarray, np.ndarray, List[str], SimpleImputer, StandardScaler, Dict[str, Any]]:
+        """Fit categorical encoders, median imputer, and scaler strictly on X_train_raw."""
+        tr_df = X_train_raw.copy()
+        va_df = X_val_raw.copy()
+
+        cat_cols = list(tr_df.select_dtypes(exclude=[np.number, bool]).columns)
+        encoding_spec: Dict[str, Any] = {
+            "raw_columns": list(X_train_raw.columns),
+            "one_hot_cols": {},
+            "freq_maps": {},
+            "bool_cols": list(tr_df.select_dtypes(include=[bool]).columns),
+        }
+
+        for bcol in encoding_spec["bool_cols"]:
+            tr_df[bcol] = tr_df[bcol].astype(float)
+            va_df[bcol] = va_df[bcol].astype(float)
+
+        for col in cat_cols:
+            tr_series = tr_df[col].fillna("__MISSING__").astype(str)
+            va_series = va_df[col].fillna("__MISSING__").astype(str)
+            uniq = sorted(tr_series.unique().tolist())
+            if len(uniq) <= 20:
+                categories = uniq[1:] if len(uniq) > 1 else uniq
+                encoding_spec["one_hot_cols"][col] = categories
+                tr_df = tr_df.drop(columns=[col])
+                va_df = va_df.drop(columns=[col])
+                for cat_val in categories:
+                    dummy_name = f"{col}_{cat_val}"
+                    tr_df[dummy_name] = (tr_series == cat_val).astype(float)
+                    va_df[dummy_name] = (va_series == cat_val).astype(float)
+            else:
+                freq = tr_series.value_counts(normalize=True).to_dict()
+                encoding_spec["freq_maps"][col] = freq
+                tr_df[col] = tr_series.map(freq).astype(float).fillna(0.0)
+                va_df[col] = va_series.map(freq).astype(float).fillna(0.0)
+
+        tr_num = tr_df.select_dtypes(include=[np.number])
+        feature_names = list(tr_num.columns)
+        if not feature_names:
+            raise ValueError("No numeric features could be constructed from dataset for modeling.")
+
+        va_num = va_df.reindex(columns=feature_names, fill_value=np.nan)
+
+        imputer = SimpleImputer(strategy="median")
+        X_tr_imp = imputer.fit_transform(tr_num)
+        X_va_imp = imputer.transform(va_num)
+
+        scaler = StandardScaler()
+        X_tr_scaled = scaler.fit_transform(X_tr_imp)
+        X_va_scaled = scaler.transform(X_va_imp)
+
+        return X_tr_scaled, X_va_scaled, feature_names, imputer, scaler, encoding_spec
+
+    @staticmethod
+    def transform_inference_rows(
+        rows: List[Dict[str, Any]],
+        artifact: Dict[str, Any],
+    ) -> np.ndarray:
+        """Transform new inference records using stored train-only encoding/imputation/scaler."""
+        raw_columns: List[str] = artifact.get("raw_columns") or artifact.get("feature_names") or []
+        feature_names: List[str] = artifact.get("feature_names") or []
+        spec: Dict[str, Any] = artifact.get("encoding_spec") or {}
+        imputer: Optional[SimpleImputer] = artifact.get("imputer")
+        scaler: Optional[StandardScaler] = artifact.get("scaler")
+
+        df = pd.DataFrame(rows)
+        for col in raw_columns:
+            if col not in df.columns:
+                df[col] = np.nan
+        df = df[raw_columns].copy()
+
+        for bcol in spec.get("bool_cols", []):
+            if bcol in df.columns:
+                df[bcol] = df[bcol].astype(float)
+
+        for col, categories in spec.get("one_hot_cols", {}).items():
+            if col in df.columns:
+                s = df[col].fillna("__MISSING__").astype(str)
+                df = df.drop(columns=[col])
+                for cat_val in categories:
+                    df[f"{col}_{cat_val}"] = (s == cat_val).astype(float)
+
+        for col, freq_map in spec.get("freq_maps", {}).items():
+            if col in df.columns:
+                s = df[col].fillna("__MISSING__").astype(str)
+                df[col] = s.map(freq_map).astype(float).fillna(0.0)
+
+        for col in feature_names:
+            if col not in df.columns:
+                df[col] = np.nan
+        X_df = df[feature_names].apply(pd.to_numeric, errors="coerce")
+
+        X_arr = X_df.to_numpy(dtype=float)
+        if imputer is not None:
+            X_arr = imputer.transform(X_arr)
+        if scaler is not None:
+            X_arr = scaler.transform(X_arr)
+        return X_arr
+
+    @staticmethod
     def prepare_data(
         df: pd.DataFrame,
         task_type: TaskType,
@@ -74,75 +188,40 @@ class LeakFreePreprocessor:
         test_size: float = 0.2,
         random_state: int = 42,
     ) -> PreprocessedSplit:
-        """
-        Executes leak-free preprocessing and splitting.
-        """
+        """Executes strictly leak-free train/test splitting before any encoding, imputation, or scaling."""
         df_clean = df.copy()
 
-        # Handle unsupervised tasks (Clustering & Dimensionality Reduction)
         if task_type in (TaskType.CLUSTERING, TaskType.DIMENSIONALITY_REDUCTION):
-            # Select all numeric features
-            num_cols = list(df_clean.select_dtypes(include=[np.number]).columns)
-            if not num_cols:
-                # If no numeric features, encode categoricals
-                for col in df_clean.columns:
-                    df_clean[col] = LabelEncoder().fit_transform(df_clean[col].astype(str))
-                num_cols = list(df_clean.columns)
-
-            X_raw = df_clean[num_cols].copy()
-
-            # Impute strictly on data
-            imputer = SimpleImputer(strategy="median")
-            X_imputed = imputer.fit_transform(X_raw)
-
-            # Scale features
-            scaler = StandardScaler()
-            X_scaled = scaler.fit_transform(X_imputed)
-
-            # For unsupervised tasks, train/test are the same dataset
+            drop_cols = [target_column] if target_column and target_column in df_clean.columns else []
+            raw_df = df_clean.drop(columns=drop_cols) if drop_cols else df_clean
+            X_scaled, _, feature_names, imputer, scaler, encoding_spec = LeakFreePreprocessor.fit_transform_fold(
+                raw_df, raw_df
+            )
             return PreprocessedSplit(
                 X_train=X_scaled,
                 X_test=X_scaled,
                 y_train=None,
                 y_test=None,
-                feature_names=num_cols,
+                feature_names=feature_names,
                 scaler=scaler,
+                imputer=imputer,
+                raw_columns=list(raw_df.columns),
+                encoding_spec=encoding_spec,
+                raw_X_train=raw_df,
+                raw_X_test=raw_df,
             )
 
-        # Supervised tasks
         if not target_column or target_column not in df_clean.columns:
             raise ValueError(f"Target column '{target_column}' is required for supervised task '{task_type}'.")
 
         y_raw = df_clean[target_column].copy()
-        feature_cols = [c for c in df_clean.columns if c != target_column]
-
-        # Filter out invalid target rows
         valid_mask = y_raw.notna()
-        df_clean = df_clean[valid_mask]
-        y_raw = y_raw[valid_mask]
+        df_clean = df_clean[valid_mask].reset_index(drop=True)
+        y_raw = y_raw[valid_mask].reset_index(drop=True)
 
-        # Process categorical features to numeric representations
-        cat_cols = list(df_clean[feature_cols].select_dtypes(exclude=[np.number]).columns)
-        for col in cat_cols:
-            n_unique = df_clean[col].nunique()
-            if n_unique <= 20:
-                # Low cardinality: one-hot or frequency encode
-                dummies = pd.get_dummies(df_clean[col], prefix=col, drop_first=True)
-                df_clean = pd.concat([df_clean.drop(columns=[col]), dummies], axis=1)
-            else:
-                # High cardinality: frequency encode
-                freq = df_clean[col].value_counts(normalize=True)
-                df_clean[col] = df_clean[col].map(freq).astype(float).fillna(0.0)
-
-        # Refresh feature columns list
         feature_cols = [c for c in df_clean.columns if c != target_column]
-        X_df = df_clean[feature_cols].select_dtypes(include=[np.number])
-        final_feature_names = list(X_df.columns)
+        X_raw_df = df_clean[feature_cols].copy()
 
-        if X_df.shape[1] == 0:
-            raise ValueError("No numeric features could be constructed from dataset for modeling.")
-
-        # Train/Test Split with appropriate strategy
         label_encoder = None
         target_scaler = None
         classes = None
@@ -155,50 +234,44 @@ class LeakFreePreprocessor:
             if len(classes) < 2:
                 raise ValueError("Target has fewer than 2 distinct classes; cannot train classification models.")
 
-            # Stratified split to preserve class distributions
-            stratify = y_encoded if min(np.bincount(y_encoded)) >= 2 else None
-            X_train_df, X_test_df, y_train_enc, y_test_enc = train_test_split(
-                X_df, y_encoded, test_size=test_size, random_state=random_state, stratify=stratify
+            stratify = y_encoded if min(np.bincount(y_encoded)) >= 2 and len(y_encoded) * test_size >= len(classes) else None
+            X_train_raw, X_test_raw, y_train_final, y_test_final = train_test_split(
+                X_raw_df, y_encoded, test_size=test_size, random_state=random_state, stratify=stratify
             )
-            y_train_final = y_train_enc
-            y_test_final = y_test_enc
-
         elif task_type == TaskType.TIME_SERIES:
-            # Time-aware split: strictly preserve temporal order without random shuffling
-            split_idx = int(len(X_df) * (1.0 - test_size))
-            X_train_df = X_df.iloc[:split_idx]
-            X_test_df = X_df.iloc[split_idx:]
+            split_idx = max(2, int(len(X_raw_df) * (1.0 - test_size)))
+            X_train_raw = X_raw_df.iloc[:split_idx].reset_index(drop=True)
+            X_test_raw = X_raw_df.iloc[split_idx:].reset_index(drop=True)
             y_train_final = y_raw.iloc[:split_idx].to_numpy(dtype=float)
             y_test_final = y_raw.iloc[split_idx:].to_numpy(dtype=float)
-
-        else:  # REGRESSION
+        else:
             y_vals = y_raw.to_numpy(dtype=float)
-            X_train_df, X_test_df, y_train_final, y_test_final = train_test_split(
-                X_df, y_vals, test_size=test_size, random_state=random_state
+            X_train_raw, X_test_raw, y_train_final, y_test_final = train_test_split(
+                X_raw_df, y_vals, test_size=test_size, random_state=random_state
             )
-
-            # Fit target scaler strictly on training target
             target_scaler = StandardScaler()
             target_scaler.fit(y_train_final.reshape(-1, 1))
 
-        # Impute missing values (FIT ON TRAIN ONLY)
-        imputer = SimpleImputer(strategy="median")
-        X_train_imp = imputer.fit_transform(X_train_df)
-        X_test_imp = imputer.transform(X_test_df)
-
-        # Scale features (FIT ON TRAIN ONLY)
-        scaler = StandardScaler()
-        X_train_scaled = scaler.fit_transform(X_train_imp)
-        X_test_scaled = scaler.transform(X_test_imp)
+        X_train_scaled, X_test_scaled, feature_names, imputer, scaler, encoding_spec = (
+            LeakFreePreprocessor.fit_transform_fold(
+                X_train_raw.reset_index(drop=True),
+                X_test_raw.reset_index(drop=True),
+            )
+        )
 
         return PreprocessedSplit(
             X_train=X_train_scaled,
             X_test=X_test_scaled,
             y_train=y_train_final,
             y_test=y_test_final,
-            feature_names=final_feature_names,
+            feature_names=feature_names,
             scaler=scaler,
+            imputer=imputer,
             label_encoder=label_encoder,
             target_scaler=target_scaler,
             classes=classes,
+            raw_columns=list(X_raw_df.columns),
+            encoding_spec=encoding_spec,
+            raw_X_train=X_train_raw.reset_index(drop=True),
+            raw_X_test=X_test_raw.reset_index(drop=True),
         )

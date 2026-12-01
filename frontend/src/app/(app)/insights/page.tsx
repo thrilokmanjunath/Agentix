@@ -24,6 +24,7 @@ import {
   Play
 } from 'lucide-react';
 import Link from 'next/link';
+import { backendFetch } from '@/lib/backendClient';
 import { usePlatformStore } from '@/store/platformStore';
 import { getTerm } from '@/lib/terminology';
 import { Badge } from '@/components/ui/Badge';
@@ -47,6 +48,17 @@ export default function AnalysisPage() {
   const [registryFilter, setRegistryFilter] = useState<string>('all');
   const [isRunningAutoML, setIsRunningAutoML] = useState<boolean>(false);
   const [autoMLError, setAutoMLError] = useState<string | null>(null);
+  const [featureSchema, setFeatureSchema] = useState<string[]>([]);
+  const [modelReady, setModelReady] = useState<boolean>(false);
+  const [predictInputs, setPredictInputs] = useState<Record<string, string>>({});
+  const [isPredicting, setIsPredicting] = useState<boolean>(false);
+  const [predictError, setPredictError] = useState<string | null>(null);
+  const [predictResult, setPredictResult] = useState<{
+    predictions: any[];
+    probabilities?: Record<string, number>[] | null;
+    best_model?: string;
+    task_type?: string;
+  } | null>(null);
 
   const { 
     datasetName, 
@@ -77,6 +89,19 @@ export default function AnalysisPage() {
       await runAutoML();
       await fetchAutoML();
       await fetchXAI();
+      try {
+        const metaRes = await backendFetch('/api/v1/platform/predict', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataset_name: datasetName }),
+        });
+        if (metaRes.ok) {
+          const metaJson = await metaRes.json();
+          const cols = metaJson?.data?.feature_schema || [];
+          setFeatureSchema(Array.isArray(cols) ? cols : []);
+          setModelReady(Boolean(metaJson?.data?.model_ready));
+        }
+      } catch { /* non-fatal schema refresh */ }
       setExpandedSection('explainability');
     } catch (err: any) {
       setAutoMLError(err.message || 'AutoML execution failed. Please verify dataset shape and columns in Data Dock.');
@@ -97,8 +122,54 @@ export default function AnalysisPage() {
       fetchXAI();
       fetchInsights();
       fetchRecommendations();
+      setPredictResult(null);
+      setPredictError(null);
+      backendFetch('/api/v1/platform/predict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataset_name: datasetName }),
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(json => {
+          const cols = json?.data?.feature_schema || [];
+          setFeatureSchema(Array.isArray(cols) ? cols : []);
+          setModelReady(Boolean(json?.data?.model_ready));
+        })
+        .catch(() => {
+          setModelReady(false);
+        });
     }
   }, [datasetName, fetchProfile, fetchEDA, fetchAutoML, fetchXAI, fetchInsights, fetchRecommendations]);
+
+  const handleRunPredict = async () => {
+    if (!datasetName) return;
+    setIsPredicting(true);
+    setPredictError(null);
+    try {
+      const cols = featureSchema.length > 0 ? featureSchema : Object.keys(xaiData?.importances || {});
+      const rowPayload: Record<string, string | number> = {};
+      for (const col of cols) {
+        const raw = (predictInputs[col] ?? '').trim();
+        if (raw === '') continue;
+        const asNum = Number(raw);
+        rowPayload[col] = !Number.isNaN(asNum) ? asNum : raw;
+      }
+      const res = await backendFetch('/api/v1/platform/predict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataset_name: datasetName, rows: [rowPayload] }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.detail || 'Prediction failed');
+      }
+      setPredictResult(data?.data || null);
+    } catch (err: any) {
+      setPredictError(err?.message || 'Unable to execute inference.');
+    } finally {
+      setIsPredicting(false);
+    }
+  };
 
   const toggleSection = (id: string) => {
     setExpandedSection(prev => prev === id ? '' : id);
@@ -329,7 +400,7 @@ export default function AnalysisPage() {
                                     className="text-xs flex items-center gap-1.5"
                                   >
                                     <BookOpen size={14} />
-                                    {showRegistry ? 'Hide Registry Catalog' : 'View Full Algorithm Catalog (32)'}
+                                    {showRegistry ? 'Hide Registry Catalog' : `View Full Algorithm Catalog (${algorithmCatalog.length || 32})`}
                                   </Button>
                                 </div>
                               </div>
@@ -418,7 +489,7 @@ export default function AnalysisPage() {
                                               : 'bg-[var(--surface-primary)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--surface-secondary)]'
                                           }`}
                                         >
-                                          {cat === 'all' ? 'All (32)' : cat === 'dimensionality_reduction' ? 'Reduction' : cat.charAt(0).toUpperCase() + cat.slice(1)}
+                                          {cat === 'all' ? `All (${algorithmCatalog.length || 32})` : cat === 'dimensionality_reduction' ? 'Reduction' : cat.charAt(0).toUpperCase() + cat.slice(1)}
                                         </button>
                                       ))}
                                     </div>
@@ -841,6 +912,77 @@ export default function AnalysisPage() {
                                     );
                                   })}
                                 </div>
+                                {modelReady && (
+                                  <div className="mt-5 pt-5 border-t border-[var(--border-subtle)] space-y-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div>
+                                        <h5 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] flex items-center gap-1.5">
+                                          <Zap size={14} className="text-[var(--accent-primary)]" />
+                                          Live Model Inference (Saved AutoML Artifact)
+                                        </h5>
+                                        <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                                          Enter feature values below (empty fields use training imputer defaults) and score against the persisted `.joblib` model.
+                                        </p>
+                                      </div>
+                                      <Button
+                                        variant="teal"
+                                        size="sm"
+                                        onClick={handleRunPredict}
+                                        disabled={isPredicting}
+                                        className="text-xs shrink-0 cursor-pointer"
+                                      >
+                                        {isPredicting ? <Loader2 size={12} className="animate-spin mr-1.5" /> : <Play size={12} className="mr-1.5" />}
+                                        Score Input Row
+                                      </Button>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                      {(featureSchema.length > 0 ? featureSchema : Object.keys(xaiData.importances || {})).slice(0, 12).map((col) => (
+                                        <label key={col} className="flex flex-col gap-1">
+                                          <span className="text-[11px] font-mono text-[var(--text-secondary)] truncate" title={col}>
+                                            {col}
+                                          </span>
+                                          <input
+                                            type="text"
+                                            value={predictInputs[col] ?? ''}
+                                            onChange={(e) => setPredictInputs((prev) => ({ ...prev, [col]: e.target.value }))}
+                                            placeholder="Numeric or category..."
+                                            className="px-2.5 py-1.5 text-xs rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                                          />
+                                        </label>
+                                      ))}
+                                    </div>
+                                    {predictError && (
+                                      <p className="text-xs text-rose-500 flex items-center gap-1.5">
+                                        <AlertCircle size={13} />
+                                        {predictError}
+                                      </p>
+                                    )}
+                                    {predictResult && predictResult.predictions?.length > 0 && (
+                                      <div className="p-3.5 rounded-lg bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 flex flex-wrap items-center justify-between gap-3">
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-xs uppercase font-mono text-[var(--text-muted)]">Prediction:</span>
+                                          <span className="text-sm font-bold font-mono text-[var(--accent-primary)]">
+                                            {String(predictResult.predictions[0])}
+                                          </span>
+                                          {predictResult.best_model && (
+                                            <Badge variant="outline" className="text-[11px] font-mono">
+                                              {predictResult.best_model}
+                                            </Badge>
+                                          )}
+                                        </div>
+                                        {predictResult.probabilities?.[0] && (
+                                          <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[var(--text-secondary)]">
+                                            {Object.entries(predictResult.probabilities[0]).map(([cls, prob]) => (
+                                              <span key={cls} className="px-2 py-0.5 rounded bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
+                                                {cls}: {(Number(prob) * 100).toFixed(1)}%
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             );
                           })()}

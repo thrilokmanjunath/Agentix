@@ -17,6 +17,7 @@ import {
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { backendFetch } from '@/lib/backendClient';
 
 interface GovernanceAgent {
   name: string;
@@ -65,7 +66,7 @@ export default function BrainConsolePage() {
   const [ramPercent, setRamPercent] = useState<number>(66.9);
 
   useEffect(() => {
-    fetch('/api/v1/platform/system-health')
+    backendFetch('/api/v1/platform/system-health')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.data?.cpu?.usage_percent !== undefined) setCpuPercent(d.data.cpu.usage_percent);

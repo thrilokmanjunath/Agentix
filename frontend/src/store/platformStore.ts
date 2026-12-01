@@ -2,17 +2,27 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import axios from 'axios';
 import { getBackendAuthToken, getClientBackendBase } from '@/lib/backendClient';
+import { ensureDesktopReady, isDesktopApp } from '@/lib/desktop';
 
 const backendAxios = axios.create();
 backendAxios.interceptors.request.use(async (config) => {
+  if (isDesktopApp()) {
+    await ensureDesktopReady();
+  }
   const base = getClientBackendBase();
   if (config.url && !config.url.startsWith('http')) {
     config.url = `${base}${config.url.startsWith('/') ? '' : '/'}${config.url}`;
   }
+  config.headers = config.headers ?? {};
   const token = await getBackendAuthToken();
   if (token) {
-    config.headers = config.headers ?? {};
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  if (typeof window !== 'undefined') {
+    const desktopToken = sessionStorage.getItem('agentix_desktop_token');
+    if (desktopToken) {
+      config.headers['X-Agentix-Token'] = desktopToken;
+    }
   }
   return config;
 });
@@ -519,10 +529,16 @@ export const usePlatformStore = create<PlatformState>()(
   fetchHistory: async () => {
     set({ isLoading: true, error: null });
     try {
-      const res = await backendAxios.get(`${PLATFORM_PATH}/experiment-runs`);
-      const activity = await backendAxios.get(`${PLATFORM_PATH}/recent-activity`);
+      const [res, activity] = await Promise.all([
+        backendAxios.get(`${PLATFORM_PATH}/experiment-runs`),
+        backendAxios.get(`${PLATFORM_PATH}/recent-activity`),
+      ]);
       set({ isLoading: false });
-      return { runs: res.data?.data?.runs || [], activity: activity.data?.data || [] };
+      const rawRuns = res.data?.data;
+      const runs = Array.isArray(rawRuns) ? rawRuns : (rawRuns?.runs || []);
+      const actRaw = activity.data?.data;
+      const act = Array.isArray(actRaw) ? actRaw : [];
+      return { runs, activity: act };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       set({ error: msg, isLoading: false });

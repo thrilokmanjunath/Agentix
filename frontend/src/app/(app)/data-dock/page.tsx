@@ -12,26 +12,66 @@ import {
   Clock,
   Cpu,
   Lock,
-  Database
+  Database,
+  Table as TableIcon,
+  Trash2,
+  RefreshCw
 } from 'lucide-react';
 import { usePlatformStore } from '@/store/platformStore';
+import { backendFetch } from '@/lib/backendClient';
 import { useRouter } from 'next/navigation';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 
 export default function DatasetsPage() {
   const router = useRouter();
-  const { uploadDataset, pollJobStatus, jobStatus, clearJob, setDatasetName, uploadProgress } = usePlatformStore();
+  const { datasetName, uploadDataset, pollJobStatus, jobStatus, clearJob, setDatasetName, uploadProgress } = usePlatformStore();
   const [file, setFile] = useState<File | null>(null);
   const [phase, setPhase] = useState<'idle' | 'uploading' | 'processing' | 'completed' | 'error'>('idle');
   const [uploadError, setUploadError] = useState<string | null>(null);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const [datasets, setDatasets] = useState<any[]>([]);
+  const [loadingDatasets, setLoadingDatasets] = useState(false);
+  const [previewData, setPreviewData] = useState<any | null>(null);
+
+  const fetchDatasetList = useCallback(async () => {
+    setLoadingDatasets(true);
+    try {
+      const res = await backendFetch('/api/v1/dataset/list');
+      if (res.ok) {
+        const json = await res.json();
+        setDatasets(json?.datasets || []);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingDatasets(false);
+    }
+  }, []);
+
+  const fetchPreview = useCallback(async (name: string) => {
+    try {
+      const res = await backendFetch(`/api/v1/dataset/${encodeURIComponent(name)}/preview?limit=15`);
+      if (res.ok) {
+        const json = await res.json();
+        setPreviewData(json?.dataset || null);
+      }
+    } catch {
+      setPreviewData(null);
+    }
+  }, []);
+
   useEffect(() => {
+    fetchDatasetList();
     return () => {
       if (pollingRef.current) clearInterval(pollingRef.current);
     };
-  }, []);
+  }, [fetchDatasetList]);
+
+  useEffect(() => {
+    if (datasetName) fetchPreview(datasetName);
+  }, [datasetName, fetchPreview]);
 
   useEffect(() => {
     if (!jobStatus) return;
@@ -109,7 +149,7 @@ export default function DatasetsPage() {
   };
 
   const onDropRejected = useCallback(() => {
-    setUploadError('Invalid file format. Please upload a standard CSV, Excel, or JSON file.');
+    setUploadError('Invalid file format. Supported: .csv, .tsv, .xlsx, .json, .jsonl, .ndjson, .parquet.');
     setPhase('error');
     clearJob();
   }, [clearJob]);
@@ -119,8 +159,11 @@ export default function DatasetsPage() {
     onDropRejected,
     accept: {
       'text/csv': ['.csv'],
+      'text/tab-separated-values': ['.tsv'],
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
       'application/json': ['.json'],
+      'application/x-ndjson': ['.jsonl', '.ndjson'],
+      'application/octet-stream': ['.parquet'],
     },
     maxFiles: 1,
   });
@@ -192,10 +235,12 @@ export default function DatasetsPage() {
               <p className="text-[var(--text-secondary)] text-sm max-w-sm mb-6 leading-relaxed">
                 Drag and drop your dataset here or click to browse. Supports CSV, Parquet, and JSON files up to 500MB.
               </p>
-              <div className="flex items-center gap-3 text-xs font-mono text-[var(--text-secondary)]">
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-mono text-[var(--text-secondary)]">
                 <span className="px-2.5 py-1 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">.CSV</span>
+                <span className="px-2.5 py-1 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">.TSV</span>
                 <span className="px-2.5 py-1 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">.XLSX</span>
-                <span className="px-2.5 py-1 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">.JSON</span>
+                <span className="px-2.5 py-1 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">.JSON / .JSONL</span>
+                <span className="px-2.5 py-1 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">.PARQUET</span>
               </div>
             </div>
           </motion.div>
@@ -357,6 +402,136 @@ export default function DatasetsPage() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Registered Datasets Switcher & Live Preview */}
+      <div className="space-y-4 pt-2 border-t border-[var(--border-subtle)]">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
+              <TableIcon size={17} className="text-[var(--accent-primary)]" />
+              Registered Datasets ({datasets.length})
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Switch active workspace dataset, inspect rows, or change the target prediction column.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchDatasetList} disabled={loadingDatasets}>
+            <RefreshCw size={13} className={loadingDatasets ? 'animate-spin mr-1.5' : 'mr-1.5'} />
+            Refresh
+          </Button>
+        </div>
+
+        {datasets.length === 0 ? (
+          <div className="p-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] text-xs text-[var(--text-secondary)]">
+            No registered datasets found yet. Drop a file above to run the 9-stage pipeline.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {datasets.map((ds) => {
+              const isActive = ds.name === datasetName;
+              return (
+                <div
+                  key={ds.id}
+                  onClick={() => setDatasetName(ds.name)}
+                  className={`p-4 rounded-xl border cursor-pointer transition-all text-xs space-y-2 ${
+                    isActive
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-soft-alpha)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--text-primary)] truncate">{ds.name}</span>
+                    <button
+                      type="button"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        const res = await backendFetch(`/api/v1/dataset/${encodeURIComponent(ds.name)}`, { method: 'DELETE' });
+                        if (res.ok) {
+                          setDatasets((prev) => prev.filter((x) => x.name !== ds.name));
+                          if (isActive) setPreviewData(null);
+                        }
+                      }}
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/10"
+                      title={`Delete ${ds.name}`}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                  <div className="font-mono text-[11px] text-[var(--text-secondary)]">
+                    {ds.rows} rows &bull; {ds.columns} cols &bull; {ds.problem_type || 'tabular'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {previewData && (
+          <div className="p-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                  Preview: {previewData.name}
+                </h3>
+                <p className="text-[11px] font-mono text-[var(--text-secondary)]">
+                  Showing first {previewData.preview?.length || 0} rows across {previewData.columns} columns
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <label className="text-[var(--text-secondary)] font-mono">Target Column:</label>
+                <select
+                  value={previewData.target_column || ''}
+                  onChange={async (e) => {
+                    const nextTarget = e.target.value;
+                    await backendFetch(`/api/v1/dataset/${encodeURIComponent(previewData.name)}/target`, {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ target_column: nextTarget || null }),
+                    });
+                    setPreviewData((prev: any) => ({ ...prev, target_column: nextTarget }));
+                  }}
+                  className="bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                >
+                  <option value="">Auto / Unsupervised</option>
+                  {(previewData.column_names || []).map((col: string) => (
+                    <option key={col} value={col}>
+                      {col} ({previewData.dtypes?.[col] || 'unknown'})
+                    </option>
+                  ))}
+                </select>
+                <Button variant="primary" size="sm" onClick={() => router.push('/insights')}>
+                  Inspect AutoML
+                </Button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-[var(--border-subtle)] rounded-xl max-h-72">
+              <table className="w-full text-left font-mono text-[11px] border-collapse">
+                <thead className="bg-[var(--surface-secondary)] border-b border-[var(--border-subtle)]">
+                  <tr>
+                    {(previewData.column_names || []).slice(0, 12).map((col: string) => (
+                      <th key={col} className="p-2 font-semibold whitespace-nowrap">
+                        {col}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(previewData.preview || []).slice(0, 10).map((row: any, rIdx: number) => (
+                    <tr key={rIdx} className="border-t border-[var(--border-subtle)]">
+                      {(previewData.column_names || []).slice(0, 12).map((col: string) => (
+                        <td key={col} className="p-2 whitespace-nowrap max-w-[160px] truncate">
+                          {row[col] !== null && row[col] !== undefined ? String(row[col]) : ''}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

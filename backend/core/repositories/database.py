@@ -1,13 +1,29 @@
 import os
+import sys
 import time
 import logging
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 from sqlalchemy.exc import OperationalError
 
 logger = logging.getLogger(__name__)
 
-RAW_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./agentix.db")
+
+def _default_database_url() -> str:
+    env_url = (os.getenv("DATABASE_URL") or "").strip()
+    if env_url:
+        return env_url
+    if (
+        os.getenv("AGENTIX_DATA_DIR")
+        or os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true"
+        or getattr(sys, "frozen", False)
+    ):
+        from core.paths import get_db_path
+        return f"sqlite:///{get_db_path()}"
+    return "sqlite:///./agentix.db"
+
+
+RAW_DATABASE_URL = _default_database_url()
 if RAW_DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = "postgresql+psycopg2://" + RAW_DATABASE_URL[len("postgres://"):]
 elif RAW_DATABASE_URL.startswith("postgresql://"):
@@ -204,12 +220,72 @@ def _migrate_add_missing_columns():
             logger.info(f"[migrate] Added missing column {table.name}.{column.name} ({col_type}{default_clause})")
 
 
+def ensure_sqlite_fts():
+    """Initialize SQLite FTS5 virtual table and triggers for document chunk retrieval."""
+    if not DATABASE_URL.startswith("sqlite"):
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS document_chunks_fts "
+                "USING fts5(chunk_id UNINDEXED, document_id UNINDEXED, owner_id UNINDEXED, heading, content)"
+            ))
+    except Exception as exc:
+        logger.warning(f"[sqlite-fts] Could not initialize document_chunks_fts: {exc}")
+
+
+def check_db_integrity() -> dict:
+    """Verify database connectivity and SQLite PRAGMA integrity_check."""
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+            if DATABASE_URL.startswith("sqlite"):
+                row = conn.execute(text("PRAGMA integrity_check")).fetchone()
+                status = row[0] if row else "unknown"
+                return {"ok": status == "ok", "engine": "sqlite", "detail": status}
+            return {"ok": True, "engine": "postgresql", "detail": "ok"}
+    except Exception as exc:
+        return {"ok": False, "engine": "sqlite" if DATABASE_URL.startswith("sqlite") else "postgresql", "detail": str(exc)}
+
+
+def checkpoint_wal():
+    """Flush SQLite WAL frames cleanly before shutdown or backup."""
+    if not DATABASE_URL.startswith("sqlite"):
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+    except Exception as exc:
+        logger.debug(f"[sqlite-wal] Checkpoint skipped: {exc}")
+
+
+def reap_stale_document_jobs():
+    """Mark any interrupted in-flight DocumentJob rows as failed on process startup."""
+    from core.models.models import DocumentJob, DocumentRecord
+    db = SessionLocal()
+    try:
+        stale_jobs = db.query(DocumentJob).filter(DocumentJob.status.in_(["queued", "running"])).all()
+        for job in stale_jobs:
+            job.status = "failed"
+            job.error_message = job.error_message or "Interrupted by backend restart. You can reprocess cleanly."
+            doc = db.query(DocumentRecord).filter_by(id=job.document_id).first()
+            if doc and doc.status in ("queued", "running"):
+                doc.status = "failed"
+                doc.error_message = job.error_message
+        if stale_jobs:
+            db.commit()
+    finally:
+        db.close()
+
+
 def init_db():
     """Automatic Migration (Creates tables if they do not exist)"""
     import core.models.models  # noqa: F401 - register all SQLAlchemy models on Base.metadata before create_all
     if wait_for_db():
         Base.metadata.create_all(bind=engine)
         _migrate_add_missing_columns()
+        ensure_sqlite_fts()
         logger.info("Database schema initialized.")
         ensure_guest_user()
         reap_stale_workflow_runs()
+        reap_stale_document_jobs()

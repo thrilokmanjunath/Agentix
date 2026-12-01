@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import { getTerm } from '@/lib/terminology';
-import { backendFetch } from '@/lib/backendClient';
+import { appApiFetch, backendFetch } from '@/lib/backendClient';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -45,13 +45,13 @@ export default function WorkspacePage() {
   useEffect(() => {
     let isMounted = true;
 
-    fetch('/api/users/profile')
+    appApiFetch('/api/users/profile')
       .then(res => res.ok ? res.json() : null)
       .then(p => { if (isMounted && p) setUserProfile(p); })
       .catch(() => {});
     
     const fetchData = () => {
-      fetch('/api/dashboard')
+      appApiFetch('/api/dashboard')
         .then(async res => {
           const text = await res.text();
           return text ? JSON.parse(text) : {};
@@ -60,18 +60,10 @@ export default function WorkspacePage() {
           if (!isMounted) return;
           const payload = d.data || d;
           setData(payload);
-          if (payload?.workflow?.nodes) {
+          if (Array.isArray(payload?.workflow?.nodes)) {
             setWorkflowNodes(payload.workflow.nodes);
           } else {
-            setWorkflowNodes([
-              { id: "dataset_upload", label: "Dataset Ingestion", status: "Completed" },
-              { id: "profiling", label: getTerm("Profiling"), status: "Completed" },
-              { id: "cleaning", label: getTerm("Cleaning"), status: "In Progress" },
-              { id: "feature_engineering", label: getTerm("Feature Engineering"), status: "Pending" },
-              { id: "eda", label: getTerm("EDA"), status: "Pending" },
-              { id: "prediction", label: getTerm("Training"), status: "Pending" },
-              { id: "explainability", label: getTerm("SHAP Explain"), status: "Pending" }
-            ]);
+            setWorkflowNodes([]);
           }
           setIsLoading(false);
         })
@@ -404,7 +396,7 @@ export default function WorkspacePage() {
                     n.label?.toLowerCase().includes(stage.agent.toLowerCase().replace('agent', '')) ||
                     (stage.id === 'explainability' && (n.label?.toLowerCase().includes('evaluation') || n.label?.toLowerCase().includes('training')))
                   );
-                  const status = nodeMatch?.status || (idx === 0 ? "Completed" : idx === 1 ? "Completed" : "Pending");
+                  const status = nodeMatch?.status || "Standby";
                   const isCompleted = status === "Completed";
                   const isInProgress = status === "In Progress";
                   const isFailed = status === "Failed";

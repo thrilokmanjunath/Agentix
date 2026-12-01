@@ -7,7 +7,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useSession } from 'next-auth/react';
 import {
   ArrowLeft,
-  BrainCircuit,
   Wand2,
   Settings,
   Shield,
@@ -23,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { AgentixLogo } from '@/components/AgentixLogo';
 
 function initialsFrom(name?: string | null, email?: string | null): string {
   const source = name?.trim() || email?.trim() || '';
@@ -77,8 +77,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       >
         <div className="h-16 flex items-center justify-between px-5 border-b border-[var(--border-subtle)] shrink-0">
           <Link href="/admin/brain-console" className="flex items-center gap-2.5 group">
-            <span className="w-8 h-8 rounded-lg bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center shadow-sm transition-transform group-hover:scale-105">
-              <BrainCircuit size={17} />
+            <span className="w-8 h-8 rounded-lg bg-zinc-950 text-white border border-zinc-800 flex items-center justify-center shadow-sm transition-transform group-hover:scale-105">
+              <AgentixLogo size={18} variant="white" />
             </span>
             <div className="flex flex-col">
               <span className="font-bold tracking-tight text-sm text-[var(--text-primary)] leading-tight">

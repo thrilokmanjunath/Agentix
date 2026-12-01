@@ -1,13 +1,17 @@
+import json
 import os
 import aiofiles
 import uuid
 import logging
 import csv
+from typing import Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, File, UploadFile, HTTPException, Form, BackgroundTasks, Depends
 from core.context import current_user_id
 from core.auth import get_current_user
 from core.models.models import User
+from core.paths import get_temp_uploads_dir, is_safe_subpath
+from pathlib import Path
 from core.orchestrator import PipelineOrchestrator, ExecutionDispatcher
 from core.engines.format_detector import (
     FormatDetector,
@@ -22,7 +26,7 @@ from core.engines.format_detector import (
 logger = logging.getLogger("agentix_v2")
 router = APIRouter()
 
-TEMP_UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../data/temp")
+TEMP_UPLOAD_DIR = str(get_temp_uploads_dir())
 os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
 
 ALLOWED_EXTENSIONS = {".csv", ".tsv", ".xlsx", ".json", ".jsonl", ".ndjson", ".parquet"}
@@ -57,36 +61,48 @@ def validate_csv_content(file_path: str):
     if os.path.getsize(file_path) == 0:
         raise ValueError("File is empty.")
 
-    # 3. Delimiter detection & UTF-8 check
+    # 3. Delimiter detection & multi-encoding (UTF-8 / UTF-8-SIG / Latin-1) header check
+    decoded_handle = None
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            with open(file_path, 'r', encoding=enc) as test_f:
+                sample = test_f.read(8192)
+            decoded_handle = enc
+            break
+        except UnicodeDecodeError:
+            continue
+    if decoded_handle is None:
+        raise ValueError("File encoding is not supported (unable to decode as UTF-8 or Latin-1).")
+
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
+        with open(file_path, 'r', encoding=decoded_handle) as f:
             first_line = f.readline()
             if not first_line:
                 raise ValueError("File is empty.")
-            
-            # Simple delimiter sniff
-            dialect = csv.Sniffer().sniff(first_line + f.readline())
+
+            second_line = f.readline()
+            try:
+                dialect = csv.Sniffer().sniff(first_line + second_line)
+            except csv.Error:
+                dialect = csv.excel
             f.seek(0)
-            
+
             # Header validation
             reader = csv.reader(f, dialect)
             headers = next(reader, None)
             if not headers:
                 raise ValueError("No headers found in CSV.")
-            
+
             if len(headers) > MAX_COLUMNS:
                 raise ValueError(f"Exceeded maximum allowed columns ({MAX_COLUMNS}).")
-                
+
             # Duplicate header detection
             if len(set(headers)) != len(headers):
                 raise ValueError("Duplicate headers detected. All column names must be unique.")
-                
-            # We don't read all rows here for performance, but rely on chunked/pandas engine later for strict row count limits
-            # However, we can check basic malformed lines if needed.
-    except UnicodeDecodeError:
-        raise ValueError("File must be valid UTF-8 encoded.")
     except csv.Error:
         raise ValueError("Malformed CSV format detected.")
+    except ValueError:
+        raise
     except Exception as e:
         raise ValueError(str(e))
 
@@ -98,6 +114,8 @@ async def upload_init(req: UploadInitReq):
         raise HTTPException(status_code=400, detail=f"Invalid file extension. Allowed: {ALLOWED_EXTENSIONS}")
         
     # Size limit
+    if req.total_size <= 0:
+        raise HTTPException(status_code=400, detail="Dataset file is empty (0 bytes).")
     if req.total_size > MAX_FILE_SIZE_BYTES:
         raise HTTPException(status_code=400, detail=f"File exceeds maximum size of {MAX_FILE_SIZE_MB}MB.")
         
@@ -107,13 +125,20 @@ async def upload_init(req: UploadInitReq):
 
 @router.post("/upload/chunk")
 async def upload_chunk(chunk: UploadFile = File(...), upload_id: str = Form(...), chunk_index: int = Form(...)):
-    # Validate upload_id to prevent path traversal
-    if ".." in upload_id or "/" in upload_id or "\\" in upload_id:
-        raise HTTPException(status_code=400, detail="Invalid upload ID.")
-        
-    chunk_path = os.path.join(TEMP_UPLOAD_DIR, upload_id, f"chunk_{chunk_index}")
+    # Validate upload_id to prevent path traversal and verify session directory exists
+    if not upload_id or ".." in upload_id or "/" in upload_id or "\\" in upload_id or chunk_index < 0:
+        raise HTTPException(status_code=400, detail="Invalid upload ID or chunk index.")
+
+    session_dir = os.path.join(TEMP_UPLOAD_DIR, upload_id)
+    if not os.path.isdir(session_dir) or not is_safe_subpath(Path(TEMP_UPLOAD_DIR), Path(session_dir)):
+        raise HTTPException(status_code=404, detail="Upload session not found.")
+
+    content = await chunk.read(16 * 1024 * 1024 + 1)
+    if len(content) > 16 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Single chunk exceeds 16MB limit.")
+
+    chunk_path = os.path.join(session_dir, f"chunk_{chunk_index}")
     async with aiofiles.open(chunk_path, "wb") as out_file:
-        content = await chunk.read()
         await out_file.write(content)
     return {"status": "success"}
 
@@ -202,3 +227,135 @@ def upload_complete(
         "dataset_name": unique_dataset_name,
         "message": "Dataset uploaded. Processing pipeline started.",
     }
+
+
+@router.get("/list")
+@router.get("")
+def list_datasets_endpoint(current_user: User = Depends(get_current_user)):
+    """List datasets owned by the current operator (or all for admin)."""
+    from core.repositories.database import SessionLocal
+    from core.models.models import Dataset
+
+    db = SessionLocal()
+    try:
+        q = db.query(Dataset)
+        if (current_user.role or "").lower() != "admin":
+            q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+        rows = q.order_by(Dataset.created_at.desc()).limit(100).all()
+        return {
+            "status": "success",
+            "datasets": [
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "rows": d.rows,
+                    "columns": d.columns,
+                    "target_column": d.target_column,
+                    "problem_type": d.problem_type,
+                    "has_trained_model": bool(getattr(d, "model_artifact_path", None)),
+                    "created_at": d.created_at.isoformat() if d.created_at else None,
+                }
+                for d in rows
+            ],
+        }
+    finally:
+        db.close()
+
+
+@router.get("/{dataset_name}/preview")
+def preview_dataset_endpoint(dataset_name: str, limit: int = 20, current_user: User = Depends(get_current_user)):
+    """Return first N rows, schema dtypes, and target column selection cleanly."""
+    import pandas as pd
+    from core.repositories.database import SessionLocal
+    from core.models.models import Dataset
+
+    db = SessionLocal()
+    try:
+        q = db.query(Dataset).filter_by(name=dataset_name)
+        if (current_user.role or "").lower() != "admin":
+            q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+        ds = q.order_by(Dataset.created_at.desc()).first()
+        if not ds:
+            raise HTTPException(status_code=404, detail="Dataset not found")
+
+        fpath = ds.parquet_path if ds.parquet_path and os.path.exists(ds.parquet_path) else ds.filepath
+        if not fpath or not os.path.exists(fpath):
+            raise HTTPException(status_code=404, detail="Dataset binary missing on disk")
+        df = pd.read_parquet(fpath) if fpath.endswith(".parquet") else pd.read_csv(fpath)
+        head_df = df.head(max(1, min(limit, 100)))
+        preview_rows = json.loads(head_df.to_json(orient="records", date_format="iso"))
+        return {
+            "status": "success",
+            "dataset": {
+                "id": ds.id,
+                "name": ds.name,
+                "rows": int(len(df)),
+                "columns": int(len(df.columns)),
+                "column_names": [str(c) for c in df.columns],
+                "dtypes": {str(c): str(dt) for c, dt in df.dtypes.items()},
+                "target_column": ds.target_column,
+                "problem_type": ds.problem_type,
+                "preview": preview_rows,
+            },
+        }
+    finally:
+        db.close()
+
+
+class TargetColumnUpdate(BaseModel):
+    target_column: Optional[str] = None
+
+
+@router.patch("/{dataset_name}/target")
+def update_dataset_target_endpoint(
+    dataset_name: str,
+    req: TargetColumnUpdate,
+    current_user: User = Depends(get_current_user),
+):
+    from core.repositories.database import SessionLocal
+    from core.models.models import Dataset
+
+    db = SessionLocal()
+    try:
+        q = db.query(Dataset).filter_by(name=dataset_name)
+        if (current_user.role or "").lower() != "admin":
+            q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+        ds = q.order_by(Dataset.created_at.desc()).first()
+        if not ds:
+            raise HTTPException(status_code=404, detail="Dataset not found")
+        ds.target_column = req.target_column.strip() if req.target_column else None
+        db.commit()
+        return {"status": "success", "dataset": ds.name, "target_column": ds.target_column}
+    finally:
+        db.close()
+
+
+@router.delete("/{dataset_name}")
+def delete_dataset_endpoint(dataset_name: str, current_user: User = Depends(get_current_user)):
+    from core.repositories.database import SessionLocal
+    from core.models.models import Dataset
+    from core.paths import get_datasets_dir
+
+    db = SessionLocal()
+    try:
+        q = db.query(Dataset).filter_by(name=dataset_name)
+        if (current_user.role or "").lower() != "admin":
+            q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+        ds = q.order_by(Dataset.created_at.desc()).first()
+        if not ds:
+            raise HTTPException(status_code=404, detail="Dataset not found")
+
+        for p_str in [ds.filepath, ds.parquet_path, getattr(ds, "model_artifact_path", None)]:
+            if not p_str:
+                continue
+            p = Path(p_str).resolve()
+            if (is_safe_subpath(get_temp_uploads_dir(), p) or is_safe_subpath(get_datasets_dir(), p)) and p.exists():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+        db.delete(ds)
+        db.commit()
+        return {"status": "success", "deleted": dataset_name}
+    finally:
+        db.close()

@@ -2,7 +2,6 @@ import json
 import logging
 from typing import Any, Dict, Optional
 
-import pandas as pd
 from core.context import current_user_id
 
 logger = logging.getLogger("agentix_v2")
@@ -111,8 +110,10 @@ class DataService:
             if dataset.problem_type:
                 result["problem_type"] = dataset.problem_type
             if dataset.y_test_json:
+                import pandas as pd
                 result["y_test"] = pd.Series(json.loads(dataset.y_test_json))
             if dataset.y_pred_json:
+                import pandas as pd
                 result["y_pred"] = pd.Series(json.loads(dataset.y_pred_json))
             return result
         except Exception:

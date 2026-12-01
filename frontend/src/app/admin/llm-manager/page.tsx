@@ -1,109 +1,142 @@
 "use client";
 
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Bot, Key, Zap, Settings, ExternalLink, ShieldCheck } from 'lucide-react';
+import Link from 'next/link';
+import { Bot, Key, Settings, RefreshCw, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { backendFetch } from '@/lib/backendClient';
+
+interface ProviderCard {
+  id: string;
+  name: string;
+  activeModel: string;
+  status: string;
+  detail: string;
+  keyBackend: string;
+}
 
 export default function LLMManagerPage() {
-  const providers = [
-    { name: 'Local (Ollama / LM Studio)', model: 'qwen2.5:3b', status: 'Standby', latency: '115ms', cost: '$0.00', icon: 'L' },
-    { name: 'OpenAI', model: 'gpt-4o', status: 'Standby', latency: '450ms', cost: '$420.50', icon: 'O' },
-    { name: 'Anthropic', model: 'claude-3-opus', status: 'Standby', latency: '620ms', cost: '$180.20', icon: 'A' },
-    { name: 'Google', model: 'gemini-1.5-pro', status: 'Offline', latency: '--', cost: '$12.00', icon: 'G' },
-  ];
+  const [providers, setProviders] = useState<ProviderCard[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const loadProviders = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await backendFetch('/api/v1/platform/ai/status');
+      if (res.ok) {
+        const json = await res.json();
+        const data = json?.data || {};
+        const localModels: any[] = data.local_models || [];
+        const configuredKeys: Record<string, any> = data.config?.key_status || {};
+        const cards: ProviderCard[] = [
+          {
+            id: 'ollama',
+            name: 'Local Ollama',
+            activeModel: localModels[0]?.name || data.active_model || 'None installed',
+            status: data.has_local_llm ? 'Online' : 'Offline',
+            detail: `${localModels.length} local models available`,
+            keyBackend: 'Local Loopback',
+          },
+          {
+            id: 'openai',
+            name: 'OpenAI',
+            activeModel: data.config?.openai_model || 'gpt-4o-mini',
+            status: configuredKeys?.openai?.configured ? 'Key Ready' : 'Not Configured',
+            detail: configuredKeys?.openai?.masked || 'No API key stored',
+            keyBackend: data.config?.key_storage_backend || 'OS Keychain',
+          },
+          {
+            id: 'anthropic',
+            name: 'Anthropic Claude',
+            activeModel: data.config?.anthropic_model || 'claude-3-5-sonnet-20241022',
+            status: configuredKeys?.anthropic?.configured ? 'Key Ready' : 'Not Configured',
+            detail: configuredKeys?.anthropic?.masked || 'No API key stored',
+            keyBackend: data.config?.key_storage_backend || 'OS Keychain',
+          },
+          {
+            id: 'gemini',
+            name: 'Google Gemini',
+            activeModel: data.config?.gemini_model || 'gemini-2.5-flash',
+            status: configuredKeys?.gemini?.configured ? 'Key Ready' : 'Not Configured',
+            detail: configuredKeys?.gemini?.masked || 'No API key stored',
+            keyBackend: data.config?.key_storage_backend || 'OS Keychain',
+          },
+        ];
+        setProviders(cards);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProviders();
+  }, [loadProviders]);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-[var(--border-subtle)] pb-5">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)]">
-            LLM Provider Manager
+            LLM Orchestrator &amp; Key Vault
           </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-1">
-            Configure reasoning models, API boundaries, and governance routing rules.
+          <p className="text-[var(--text-secondary)] text-sm mt-1">
+            Live local Ollama daemon and OS Keychain credential status across configured inference providers.
           </p>
         </div>
-        <Button variant="primary" size="sm">
-          Add Provider
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={loadProviders} disabled={loading}>
+            <RefreshCw size={14} className={loading ? 'animate-spin mr-1.5' : 'mr-1.5'} />
+            Refresh
+          </Button>
+          <Link href="/settings">
+            <Button variant="teal" size="sm">
+              <Settings size={14} className="mr-1.5" /> Configure Keys &amp; Models
+            </Button>
+          </Link>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {providers.map((provider, idx) => (
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {providers.map((p, idx) => (
           <motion.div
-            key={provider.name}
-            initial={{ opacity: 0, y: 14 }}
+            key={p.id}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: idx * 0.06 }}
-            className="teal-glass-card rounded-2xl p-6 flex flex-col"
+            transition={{ delay: idx * 0.05 }}
+            className="p-5 rounded-2xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] space-y-3"
           >
-            <div className="flex justify-between items-start mb-6">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center font-bold text-lg shadow-xs">
-                  {provider.icon}
-                </div>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] flex items-center justify-center">
+                  <Bot size={16} />
+                </span>
                 <div>
-                  <h3 className="text-lg font-bold text-[var(--text-primary)]">{provider.name}</h3>
-                  <p className="text-xs text-[var(--text-secondary)] font-mono mt-0.5">{provider.model}</p>
+                  <div className="font-semibold text-sm text-[var(--text-primary)]">{p.name}</div>
+                  <div className="font-mono text-[11px] text-[var(--text-secondary)]">{p.activeModel}</div>
                 </div>
               </div>
               <span
-                className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                  provider.status === 'Active'
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                    : provider.status === 'Standby'
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                    : 'bg-[var(--surface-secondary)] text-[var(--text-muted)]'
+                className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
+                  p.status === 'Online' || p.status === 'Key Ready'
+                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                    : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
                 }`}
               >
-                {provider.status}
+                {p.status}
               </span>
             </div>
-
-            <div className="grid grid-cols-2 gap-4 mb-6">
-              <div className="bg-[var(--surface-secondary)]/70 p-3 rounded-xl border border-[var(--border-subtle)]">
-                <p className="text-xs text-[var(--text-secondary)] mb-1 flex items-center gap-1">
-                  <Zap className="w-3 h-3 text-[var(--accent-primary)]" /> Avg Latency
-                </p>
-                <p className="text-lg font-semibold text-[var(--text-primary)] font-mono">{provider.latency}</p>
-              </div>
-              <div className="bg-[var(--surface-secondary)]/70 p-3 rounded-xl border border-[var(--border-subtle)]">
-                <p className="text-xs text-[var(--text-secondary)] mb-1 flex items-center gap-1">
-                  <ShieldCheck className="w-3 h-3 text-[var(--accent-primary)]" /> MTD Cost
-                </p>
-                <p className="text-lg font-semibold text-[var(--text-primary)] font-mono">{provider.cost}</p>
-              </div>
-            </div>
-
-            <div className="mt-auto flex gap-2">
-              <Button variant="outline" size="sm" className="flex-1" leftIcon={<Key className="w-4 h-4" />}>
-                API Keys
-              </Button>
-              <Button variant="outline" size="sm" className="flex-1" leftIcon={<Settings className="w-4 h-4" />}>
-                Settings
-              </Button>
+            <div className="flex items-center justify-between text-xs pt-2 border-t border-[var(--border-subtle)] text-[var(--text-secondary)]">
+              <span className="flex items-center gap-1.5 font-mono">
+                <Key size={12} /> {p.detail}
+              </span>
+              <span className="flex items-center gap-1 text-[11px]">
+                <ShieldCheck size={12} /> {p.keyBackend}
+              </span>
             </div>
           </motion.div>
         ))}
-      </div>
-
-      <div className="bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 rounded-2xl p-6 flex items-start gap-4">
-        <div className="bg-[var(--surface-primary)] border border-[var(--border-subtle)] p-3 rounded-xl shrink-0">
-          <Bot className="w-6 h-6 text-[var(--accent-primary)]" />
-        </div>
-        <div>
-          <h3 className="text-base font-bold text-[var(--text-primary)]">Smart Air-Gapped Routing Enabled</h3>
-          <p className="text-sm text-[var(--text-secondary)] mt-1 max-w-2xl">
-            Agentix enforces zero external egress by default, routing analytics tasks to <strong>configured local or private cloud runtimes</strong> with optional explicit policy fallback.
-          </p>
-          <button
-            type="button"
-            className="mt-3 text-sm font-medium text-[var(--accent-primary)] flex items-center gap-1 hover:underline cursor-pointer"
-          >
-            Configure Routing Rules <ExternalLink className="w-3.5 h-3.5" />
-          </button>
-        </div>
       </div>
     </div>
   );

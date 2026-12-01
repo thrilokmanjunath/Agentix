@@ -94,15 +94,15 @@ export default function HistoryPage() {
                         <Cpu size={18} />
                       </div>
                       <div>
-                        <p className="font-semibold text-[var(--text-primary)] text-sm">{run.dataset || run.name || `Experiment #${i + 1}`}</p>
-                        <p className="text-xs text-[var(--text-secondary)] font-mono mt-0.5">{run.model || run.algorithm || 'LightGBM'} &bull; {run.created_at ? new Date(run.created_at).toLocaleDateString() : 'Recent'}</p>
+                        <p className="font-semibold text-[var(--text-primary)] text-sm">{run.dataset_name || run.dataset || run.name || `Experiment #${i + 1}`}</p>
+                        <p className="text-xs text-[var(--text-secondary)] font-mono mt-0.5">{run.best_model || run.model || run.algorithm || 'Pipeline Run'} &bull; {run.status || 'recorded'} &bull; {run.created_at ? new Date(run.created_at).toLocaleDateString() : 'Recent'}</p>
                       </div>
                     </div>
-                    {run.score !== undefined && (
+                    {(typeof run.accuracy === 'number' || run.score !== undefined) && (
                       <div className="flex items-center gap-2 bg-[var(--surface-secondary)] px-3 py-1.5 rounded-lg border border-[var(--border-subtle)]">
                         <TrendingUp size={14} className="text-emerald-500" />
                         <span className="text-xs font-mono font-bold text-emerald-500">
-                          {typeof run.score === 'number' ? run.score.toFixed(4) : run.score}
+                          {typeof (run.accuracy ?? run.score) === 'number' ? Number(run.accuracy ?? run.score).toFixed(4) : (run.accuracy ?? run.score)}
                         </span>
                       </div>
                     )}

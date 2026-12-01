@@ -1,14 +1,17 @@
+import asyncio
 import json
 import logging
 import math
-import numpy as np
 import os
 import re
 import shutil
+import threading
+import time
 from datetime import datetime
 from typing import Optional, Any, Dict, List, Tuple
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends, File, Form, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -17,15 +20,14 @@ from core.schemas.api_schemas import (
     ConversationCreateRequest, ConversationRenameRequest,
     AutoMLRunRequest, AIConfigUpdateRequest, AIModelDiscoveryRequest
 )
-from core.automl.registry import algorithm_registry
-from core.automl.engine import automl_engine
-from core.automl.types import TaskType
 from core.services.data_service import data_service
-from core.agents.profiling_agent import ProfilingAgent, ProfilingInput
 from core.orchestrator import PipelineOrchestrator
 from core.context import current_user_id
 from core.repositories.database import SessionLocal
-from core.models.models import WorkflowRun, PipelineStage, Dataset, User, Conversation, ChatMessage
+from core.models.models import (
+    WorkflowRun, PipelineStage, Dataset, User, Conversation, ChatMessage,
+    ChatAttachment, DocumentRecord, DocumentChunk
+)
 from core.hardware.detector import HardwareDetector
 from core.hardware.models import ModelRegistry
 from core.engines.execution import ExecutionEngine
@@ -38,8 +40,9 @@ from core.services.model_router import model_router
 from core.evaluations.evaluator import ai_evaluator
 from core.telemetry import GenAISpanContext
 from core.mcp.registry import mcp_registry, ToolRiskTier
-from core.auth import set_user_context
+from core.auth import set_user_context, get_current_user
 from core.auth.rbac import Permission, get_user_permissions
+from core.paths import get_data_root, get_temp_uploads_dir
 
 logger = logging.getLogger("agentix_v2")
 router = APIRouter()
@@ -114,6 +117,8 @@ async def profile_endpoint(req: DatasetRequest):
 
     user_id = current_user_id.get() or "guest_user"
     try:
+        from core.agents.profiling_agent import ProfilingAgent, ProfilingInput
+
         run_id = orchestrator.start_pipeline(user_id=user_id)
         agent = ProfilingAgent()
         input_data = ProfilingInput(dataset_name=req.dataset_name, user_id=user_id)
@@ -237,6 +242,9 @@ async def list_algorithms_endpoint(task_type: Optional[str] = None):
     Returns the Agentix Algorithm Registry catalog.
     Can be filtered by task_type (classification, regression, clustering, dimensionality_reduction, time_series).
     """
+    from core.automl.registry import algorithm_registry
+    from core.automl.types import TaskType
+
     if task_type:
         try:
             tt = TaskType(task_type.lower())
@@ -255,60 +263,121 @@ async def list_algorithms_endpoint(task_type: Optional[str] = None):
 
 
 @router.post("/automl/run", response_model=BaseResponse)
-async def run_automl_endpoint(req: AutoMLRunRequest):
+async def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(set_user_context)):
     """
-    Triggers an intelligent multi-candidate AutoML exploration run.
+    Triggers an intelligent multi-candidate AutoML exploration run with CV, SHAP, and saved model artifact.
     """
     db = SessionLocal()
     try:
-        dataset, run = _latest_dataset_and_run(db, req.dataset_name)
+        dataset, run = _latest_dataset_and_run(db, req.dataset_name, user_id=getattr(current_user, "id", None))
         dataset_info = data_service.get_dataset(req.dataset_name) or {}
         parquet_path = dataset_info.get("parquet_path")
-        
-        # If parquet path not in data_service, try to read file path from DB dataset
+        if parquet_path and not os.path.exists(parquet_path):
+            parquet_path = None
+
         if not parquet_path and dataset:
-            if dataset.file_path and os.path.exists(f"{dataset.file_path}.parquet"):
-                parquet_path = f"{dataset.file_path}.parquet"
-            elif dataset.file_path and os.path.exists(dataset.file_path):
-                parquet_path = dataset.file_path
+            cand_pq = getattr(dataset, "parquet_path", None)
+            cand_fp = getattr(dataset, "filepath", None)
+            if cand_pq and os.path.exists(cand_pq):
+                parquet_path = cand_pq
+            elif cand_fp and os.path.exists(f"{cand_fp}.parquet"):
+                parquet_path = f"{cand_fp}.parquet"
+            elif cand_fp and os.path.exists(cand_fp):
+                parquet_path = cand_fp
 
         if not parquet_path or not os.path.exists(parquet_path):
-            raise HTTPException(status_code=404, detail=f"Dataset '{req.dataset_name}' data files not found. Please upload and parse the dataset first.")
+            raise HTTPException(
+                status_code=404,
+                detail=f"Dataset '{req.dataset_name}' data files not found. Please upload and parse the dataset first.",
+            )
 
-        # Load data
         import pandas as pd
+        from core.automl.engine import automl_engine
+
         if parquet_path.endswith(".parquet"):
             df = pd.read_parquet(parquet_path)
         else:
             df = pd.read_csv(parquet_path)
 
-        target = req.target_column or dataset_info.get("target_column")
-        
+        target = req.target_column or (getattr(dataset, "target_column", None) if dataset else None) or dataset_info.get("target_column")
+
         summary = automl_engine.run_automl(
             df=df,
             target_column=target,
             dataset_name=req.dataset_name,
-            user_selected_ids=req.selected_algorithms,
+            explicit_task=req.task_type,
+            selected_algorithm_ids=req.selected_algorithms,
             max_candidates=req.max_candidates or 5,
         )
 
         leaderboard_data = [m.model_dump() for m in summary.leaderboard]
         recommended_candidates = [c.model_dump() for c in summary.recommended_candidates]
 
-        # Update in-memory data_service
-        data_service.store_dataset(req.dataset_name, {
-            **dataset_info,
-            "problem_type": summary.task_type.value,
-            "y_test": summary.y_test,
-            "y_pred": summary.y_pred,
-            "automl_summary": summary.model_dump(),
-            "leaderboard": leaderboard_data,
-            "recommended_candidates": recommended_candidates,
-            "feature_importances": summary.best_feature_importances or {},
+        if dataset:
+            dataset.target_column = summary.target_column or target
+            dataset.problem_type = summary.task_type.value
+            if summary.model_artifact_path:
+                dataset.model_artifact_path = summary.model_artifact_path
+            if summary.y_test is not None:
+                dataset.y_test_json = json.dumps(summary.y_test, default=str)
+            if summary.y_pred is not None:
+                dataset.y_pred_json = json.dumps(summary.y_pred, default=str)
+
+        training_payload = {
+            "model_type": summary.best_model,
             "best_model": summary.best_model,
+            "best_algorithm_id": summary.best_algorithm_id,
             "best_score": summary.best_score,
             "primary_metric": summary.primary_metric,
-        }, change_summary="AutoML Multi-Candidate Training Complete via API")
+            "problem_type": summary.task_type.value,
+            "target": summary.target_column,
+            "features": summary.features,
+            "cv_folds": summary.cv_folds,
+            "attribution_method": summary.attribution_method,
+            "model_artifact_path": summary.model_artifact_path,
+            "feature_importances": summary.best_feature_importances or {},
+            "leaderboard": leaderboard_data,
+            "recommended_candidates": recommended_candidates,
+            "metrics": summary.leaderboard[0].metrics if summary.leaderboard else {},
+        }
+        if run:
+            for stage_name, output_obj in [("TrainingAgent", training_payload), ("EvaluationAgent", leaderboard_data[0].get("metrics", {}) if leaderboard_data else {})]:
+                st = db.query(PipelineStage).filter_by(run_id=run.id, agent_name=stage_name).first()
+                if st:
+                    st.output_data = json.dumps(output_obj, default=str)
+                    st.status = "completed"
+                else:
+                    db.add(
+                        PipelineStage(
+                            run_id=run.id,
+                            agent_name=stage_name,
+                            step_order=6 if stage_name == "TrainingAgent" else 7,
+                            status="completed",
+                            output_data=json.dumps(output_obj, default=str),
+                        )
+                    )
+        db.commit()
+
+        data_service.store_dataset(
+            req.dataset_name,
+            {
+                **dataset_info,
+                "problem_type": summary.task_type.value,
+                "target_column": summary.target_column,
+                "y_test": summary.y_test,
+                "y_pred": summary.y_pred,
+                "automl_summary": summary.model_dump(),
+                "leaderboard": leaderboard_data,
+                "recommended_candidates": recommended_candidates,
+                "feature_importances": summary.best_feature_importances or {},
+                "attribution_method": summary.attribution_method,
+                "model_artifact_path": summary.model_artifact_path,
+                "best_model": summary.best_model,
+                "best_score": summary.best_score,
+                "primary_metric": summary.primary_metric,
+            },
+            change_summary="AutoML Multi-Candidate Training Complete via API",
+        )
 
         return BaseResponse(
             status="success",
@@ -320,14 +389,86 @@ async def run_automl_endpoint(req: AutoMLRunRequest):
 
 
 @router.post("/predict", response_model=BaseResponse)
-async def predict_endpoint(req: PredictRequest):
+async def predict_endpoint(req: PredictRequest, current_user: User = Depends(set_user_context)):
+    """Execute real inference on input rows using saved model artifact, or return trained schema."""
+    import joblib
+    from core.automl.preprocessing import LeakFreePreprocessor
+    from core.paths import get_automl_models_dir, is_safe_subpath
+    from pathlib import Path as _Path
+
     dataset_name = getattr(req, "dataset_name", None)
     db = SessionLocal()
     try:
-        _, run = _latest_dataset_and_run(db, dataset_name) if dataset_name else (None, None)
+        dataset, run = _latest_dataset_and_run(db, dataset_name) if dataset_name else (None, None)
+        ds_info = data_service.get_dataset(dataset_name) or {} if dataset_name else {}
+        artifact_path = (getattr(dataset, "model_artifact_path", None) if dataset else None) or ds_info.get("model_artifact_path")
+
+        input_rows = req.rows if req.rows else ([req.features] if req.features else None)
+        if input_rows:
+            import numpy as np
+            if not artifact_path:
+                raise HTTPException(status_code=404, detail="No trained model artifact found for this dataset. Run AutoML first.")
+            resolved = _Path(artifact_path).resolve()
+            if not is_safe_subpath(get_automl_models_dir(), resolved) or not resolved.exists():
+                raise HTTPException(status_code=404, detail="Saved model artifact unavailable on disk.")
+            artifact = joblib.load(resolved)
+            model = artifact["model"]
+            X_in = LeakFreePreprocessor.transform_inference_rows(input_rows, artifact)
+            raw_preds = model.predict(X_in)
+
+            target_scaler = artifact.get("target_scaler")
+            label_encoder = artifact.get("label_encoder")
+            task_type = artifact.get("task_type")
+            preds_out: List[Any] = []
+            if task_type == "regression" and artifact.get("best_algorithm_id") == "sgd_regressor" and target_scaler is not None:
+                raw_preds = target_scaler.inverse_transform(np.asarray(raw_preds).reshape(-1, 1)).ravel()
+            if task_type == "classification" and label_encoder is not None:
+                try:
+                    preds_out = [str(v) for v in label_encoder.inverse_transform(np.asarray(raw_preds, dtype=int))]
+                except Exception:
+                    preds_out = [v.item() if hasattr(v, "item") else v for v in raw_preds]
+            else:
+                preds_out = [round(float(v), 4) if isinstance(v, (float, np.floating)) else (v.item() if hasattr(v, "item") else v) for v in raw_preds]
+
+            probabilities = None
+            if hasattr(model, "predict_proba"):
+                try:
+                    probs = model.predict_proba(X_in)
+                    classes = artifact.get("classes") or list(range(probs.shape[1]))
+                    probabilities = [
+                        {str(classes[i]): round(float(row_p[i]), 4) for i in range(len(classes))}
+                        for row_p in probs
+                    ]
+                except Exception:
+                    probabilities = None
+
+            return BaseResponse(
+                status="success",
+                message="Prediction computed using saved AutoML artifact",
+                data={
+                    "dataset": dataset_name,
+                    "best_model": artifact.get("best_model"),
+                    "task_type": task_type,
+                    "predictions": preds_out,
+                    "probabilities": probabilities,
+                    "raw_columns": artifact.get("raw_columns", []),
+                },
+            )
+
         data = _leaderboard_from_stages(db, run.id if run else None, dataset_name=dataset_name)
         if data is None:
             return BaseResponse(status="success", message="No trained model found for this dataset yet.", data=None)
+        raw_columns: List[str] = []
+        if artifact_path:
+            resolved = _Path(artifact_path).resolve()
+            if is_safe_subpath(get_automl_models_dir(), resolved) and resolved.exists():
+                try:
+                    art = joblib.load(resolved)
+                    raw_columns = art.get("raw_columns", [])
+                except Exception:
+                    raw_columns = []
+        data["model_ready"] = bool(artifact_path)
+        data["feature_schema"] = raw_columns
         return BaseResponse(status="success", message="OK", data=data)
     finally:
         db.close()
@@ -401,7 +542,13 @@ def _resolve_xai_attribution(
         (training or {}).get("feature_importances") or (ds_info or {}).get("feature_importances") or {}
     )
     if direct_imp:
-        method, method_label = _classify_attribution_method(best_model)
+        raw_attr_method = (training or {}).get("attribution_method") or (ds_info or {}).get("attribution_method")
+        if raw_attr_method == "shap_tree":
+            method, method_label = "shap_tree", "TreeSHAP (Mean |SHAP|)"
+        elif raw_attr_method == "shap_linear":
+            method, method_label = "shap_linear", "LinearSHAP (Mean |SHAP|)"
+        else:
+            method, method_label = _classify_attribution_method(best_model)
         top_drivers = list(direct_imp.keys())[:5]
         return {
             "method": method,
@@ -521,6 +668,7 @@ async def xai_endpoint(dataset_name: str):
             fpath = getattr(dataset, "parquet_path", None) or getattr(dataset, "filepath", None)
             if fpath and os.path.exists(fpath):
                 try:
+                    import numpy as np
                     import pandas as pd
                     df = pd.read_parquet(fpath) if fpath.endswith(".parquet") else pd.read_csv(fpath)
                     target = getattr(dataset, "target_column", None)
@@ -598,7 +746,7 @@ def _resolve_active_llm(
     inference_mode = (settings.AI_INFERENCE_MODE or "local").lower()
     active_prov = (settings.AI_PROVIDER or "ollama").lower()
 
-    if active_prov in ("gemini", "openai", "anthropic") and inference_mode != "local":
+    if active_prov in ("gemini", "openai", "anthropic", "openai_compatible") and inference_mode != "local":
         resolved = ExecutionEngine.select_llm_provider()
         prov = resolved.get("provider")
         model = resolved.get("model")
@@ -705,6 +853,183 @@ async def reports_endpoint(dataset_name: str):
         db.close()
 
 
+class ReportExportRequest(BaseModel):
+    dataset_name: str
+    format: str = "pdf"
+
+
+@router.post("/reports/export")
+async def export_executive_report_endpoint(
+    req: ReportExportRequest,
+    current_user: User = Depends(set_user_context),
+):
+    """Export real grounded dataset / AutoML executive brief as PDF, Markdown, JSON, or CSV."""
+    from fastapi import Response
+    from core.models.models import DocumentReport
+    from core.paths import get_reports_dir
+    from core.reports.exporter import build_dataset_report_artifact
+
+    db = SessionLocal()
+    try:
+        dataset, run = _latest_dataset_and_run(db, req.dataset_name)
+        ds_info = data_service.get_dataset(req.dataset_name) or {}
+        if not dataset and not ds_info:
+            raise HTTPException(status_code=404, detail=f"Dataset '{req.dataset_name}' not found.")
+
+        run_id = run.id if run else None
+        profiling = _stage_result(db, run_id, "ProfilingAgent") or {}
+        eda = _stage_result(db, run_id, "EDAAgent") or {}
+        training = _stage_result(db, run_id, "TrainingAgent") or {}
+        evaluation = _stage_result(db, run_id, "EvaluationAgent") or {}
+        report_stage = _stage_result(db, run_id, "ReportAgent") or {}
+        xai_res = _resolve_xai_attribution(training=training, ds_info=ds_info, eda=eda) or {}
+
+        profile_meta = {
+            "rows": profiling.get("rows") or (dataset.rows if dataset else 0),
+            "columns": profiling.get("cols") or (dataset.columns if dataset else 0),
+        }
+        train_meta = {
+            **ds_info,
+            **(training if isinstance(training, dict) else {}),
+        }
+        eval_meta = evaluation if isinstance(evaluation, dict) else {}
+        xai_meta = {
+            "attribution_method": xai_res.get("method_label") or xai_res.get("method") or "model_native",
+            "feature_importances": xai_res.get("importances") or ds_info.get("feature_importances") or {},
+        }
+        narrative = (
+            report_stage.get("report")
+            or report_stage.get("executive_summary")
+            or report_stage.get("summary")
+            or f"Institutional evaluation completed for {req.dataset_name}."
+        )
+
+        data_bytes, media_type, ext = build_dataset_report_artifact(
+            fmt=req.format,
+            dataset_name=req.dataset_name,
+            profile=profile_meta,
+            training=train_meta,
+            evaluation=eval_meta,
+            explainability=xai_meta,
+            narrative=str(narrative),
+        )
+
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", req.dataset_name)[:48]
+        out_path = get_reports_dir() / f"exec_{safe_stem}.{ext}"
+        out_path.write_bytes(data_bytes)
+        try:
+            db.add(
+                DocumentReport(
+                    owner_id=current_user.id,
+                    report_type="automl_executive",
+                    title=f"Executive Report: {req.dataset_name}",
+                    format=ext,
+                    storage_path=str(out_path),
+                    summary_json=json.dumps({"best_model": train_meta.get("best_model"), "best_score": train_meta.get("best_score")}),
+                )
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+
+        return Response(
+            content=data_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{safe_stem}_executive_report.{ext}"'},
+        )
+    finally:
+        db.close()
+
+
+@router.get("/knowledge-graph", response_model=BaseResponse)
+async def knowledge_graph_endpoint(
+    dataset_name: Optional[str] = None,
+    current_user: User = Depends(set_user_context),
+):
+    """Build real cross-entity Knowledge Graph from SQLite Datasets, Documents, AutoML Runs, Models, and Chats."""
+    db = SessionLocal()
+    try:
+        is_admin = (current_user.role or "").lower() == "admin"
+        ds_q = db.query(Dataset)
+        doc_q = db.query(DocumentRecord)
+        conv_q = db.query(Conversation)
+        if not is_admin:
+            ds_q = ds_q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+            doc_q = doc_q.filter(DocumentRecord.owner_id == current_user.id)
+            conv_q = conv_q.filter(Conversation.owner_id == current_user.id)
+        if dataset_name:
+            ds_q = ds_q.filter(Dataset.name == dataset_name)
+
+        datasets = ds_q.order_by(Dataset.created_at.desc()).limit(10).all()
+        docs = doc_q.order_by(DocumentRecord.created_at.desc()).limit(10).all()
+        convs = conv_q.order_by(Conversation.updated_at.desc()).limit(10).all()
+
+        nodes: List[Dict[str, Any]] = []
+        edges: List[Dict[str, Any]] = []
+
+        for idx, ds in enumerate(datasets):
+            ds_node_id = f"ds-{ds.id}"
+            nodes.append({
+                "id": ds_node_id,
+                "kind": "dataset",
+                "label": f"{ds.name}\n({ds.rows} rows × {ds.columns} cols)",
+                "meta": {"target": ds.target_column, "problem_type": ds.problem_type},
+            })
+            run = (
+                db.query(WorkflowRun)
+                .filter_by(dataset_id=ds.id)
+                .order_by(WorkflowRun.created_at.desc())
+                .first()
+            )
+            if run:
+                run_node_id = f"run-{run.id}"
+                nodes.append({
+                    "id": run_node_id,
+                    "kind": "workflow",
+                    "label": f"Pipeline Run\nStatus: {run.status}",
+                    "meta": {"run_id": run.id, "execution_time": run.execution_time},
+                })
+                edges.append({"id": f"e-{ds_node_id}-{run_node_id}", "source": ds_node_id, "target": run_node_id, "label": "processed_by"})
+
+                training = _stage_result(db, run.id, "TrainingAgent") or {}
+                lb = training.get("leaderboard") or []
+                for m_idx, cand in enumerate(lb[:3]):
+                    m_id = f"mdl-{run.id}-{m_idx}"
+                    sc = cand.get("primary_metric_value")
+                    sc_txt = f"{sc:.3f}" if isinstance(sc, (int, float)) else "n/a"
+                    nodes.append({
+                        "id": m_id,
+                        "kind": "model",
+                        "label": f"{cand.get('algorithm_name', 'Model')}\n{cand.get('primary_metric_name', 'score')}: {sc_txt}",
+                        "meta": {"is_best": bool(cand.get("is_best"))},
+                    })
+                    edges.append({"id": f"e-{run_node_id}-{m_id}", "source": run_node_id, "target": m_id, "label": "trained"})
+
+        for doc in docs:
+            d_node_id = f"doc-{doc.id}"
+            nodes.append({
+                "id": d_node_id,
+                "kind": "document",
+                "label": f"{doc.filename}\n({doc.classification}, {doc.page_count}p)",
+                "meta": {"status": doc.status, "word_count": doc.word_count},
+            })
+
+        for c in convs[:5]:
+            c_node_id = f"conv-{c.id}"
+            nodes.append({
+                "id": c_node_id,
+                "kind": "conversation",
+                "label": f"Chat: {c.title}",
+                "meta": {"messages": len(c.messages)},
+            })
+            if datasets:
+                edges.append({"id": f"e-{c_node_id}-ds-{datasets[0].id}", "source": c_node_id, "target": f"ds-{datasets[0].id}", "label": "discusses"})
+
+        return BaseResponse(status="success", message="OK", data={"nodes": nodes, "edges": edges})
+    finally:
+        db.close()
+
+
 @router.post("/chat", response_model=BaseResponse)
 async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_context)):
     query = getattr(req, "query", "")
@@ -770,8 +1095,9 @@ async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_
         tenant_id=tenant_id,
     )
 
-    # Layer 7: Tenant-Aware SHA-256 Exact-Match Response Cache
-    cached_response = llm_cache.get(
+    # Layer 7: Tenant-Aware SHA-256 Exact-Match Response Cache (skip when image attachments present)
+    has_media = bool(getattr(req, "attachment_ids", None) or getattr(req, "document_ids", None))
+    cached_response = None if has_media else llm_cache.get(
         tenant_id=tenant_id,
         model=cache_model_key,
         template_id="analyst_core",
@@ -795,7 +1121,7 @@ async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_
                 db_chat.commit()
                 db_chat.refresh(conv)
             conv_id = conv.id
-            db_chat.add(ChatMessage(conversation_id=conv_id, role="user", content=query))
+            db_chat.add(ChatMessage(conversation_id=conv_id, role="user", content=sanitized_query))
             db_chat.add(ChatMessage(conversation_id=conv_id, role="agent", content=cached_response, model=model, cached=True, guardrail_status="Layer 6 Certified"))
             conv.updated_at = datetime.utcnow()
             db_chat.commit()
@@ -820,10 +1146,43 @@ async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_
         )
 
     # Layer 8: GenAI Semantic OpenTelemetry Instrumentation
+    prep_sync: Dict[str, Any] = {
+        "attachments_meta": [],
+        "images_payload": [],
+        "ocr_blocks": [],
+        "citations": [],
+        "doc_blocks": [],
+        "vision_fallback_ocr": False,
+        "vision_note": None,
+    }
+    if has_media:
+        db_media = SessionLocal()
+        try:
+            prep_sync = _prepare_chat_context_and_attachments(
+                db_media,
+                current_user,
+                sanitized_query,
+                provider,
+                model,
+                attachment_ids=req.attachment_ids,
+                document_ids=req.document_ids,
+            )
+        finally:
+            db_media.close()
+        if prep_sync["doc_blocks"]:
+            rendered_prompt += "\n\nDocument excerpts:\n" + "\n---\n".join(prep_sync["doc_blocks"])
+        if prep_sync["ocr_blocks"]:
+            rendered_prompt += "\n\n" + "\n\n".join(prep_sync["ocr_blocks"])
+
     try:
         with GenAISpanContext(model=model, prompt_template_id="analyst_core", tenant_id=tenant_id) as span_ctx:
             try:
-                text = llm_generate(rendered_prompt, model, provider=provider)
+                text = llm_generate(
+                    rendered_prompt,
+                    model,
+                    provider=provider,
+                    images=prep_sync["images_payload"] or None,
+                )
             except TypeError:
                 text = llm_generate(rendered_prompt, model)
             prompt_tokens = int(len(rendered_prompt.split()) * 1.3)
@@ -878,7 +1237,7 @@ async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_
             db_chat.commit()
             db_chat.refresh(conv)
         conv_id = conv.id
-        db_chat.add(ChatMessage(conversation_id=conv_id, role="user", content=query))
+        db_chat.add(ChatMessage(conversation_id=conv_id, role="user", content=sanitized_query))
         db_chat.add(ChatMessage(conversation_id=conv_id, role="agent", content=out_checked, model=model, cached=False, guardrail_status="Layer 6 Certified"))
         conv.updated_at = datetime.utcnow()
         db_chat.commit()
@@ -903,6 +1262,382 @@ async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_
             "conversation_id": conv_id,
         },
     )
+
+
+def _prepare_chat_context_and_attachments(
+    db: Session,
+    current_user: User,
+    query: str,
+    provider: Optional[str],
+    model: Optional[str],
+    attachment_ids: Optional[List[str]] = None,
+    document_ids: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Resolve image attachments (vision vs local PaddleOCR fallback) and document RAG citations."""
+    from core.documents.ocr_engine import extract_image_text
+    from core.services.attachments import load_attachment_payload, serialize_attachment
+    from core.services.llm_service import model_supports_vision
+    from sqlalchemy import text as sql_text
+
+    attachments_meta: List[Dict[str, Any]] = []
+    images_payload: List[Dict[str, Any]] = []
+    ocr_blocks: List[str] = []
+    citations: List[Dict[str, Any]] = []
+    doc_blocks: List[str] = []
+    vision_fallback_ocr = False
+    vision_note: Optional[str] = None
+
+    clean_att_ids = [str(a).strip() for a in (attachment_ids or []) if str(a).strip()]
+    if clean_att_ids:
+        atts = db.query(ChatAttachment).filter(ChatAttachment.id.in_(clean_att_ids)).all()
+        supports_vision = bool(provider and model and model_supports_vision(provider, model))
+        for att in atts:
+            if current_user.role != "admin" and att.owner_id != current_user.id:
+                continue
+            attachments_meta.append(serialize_attachment(att))
+            if supports_vision:
+                images_payload.append(load_attachment_payload(att))
+            else:
+                vision_fallback_ocr = True
+                if not att.ocr_text:
+                    ocr_res = extract_image_text(att.storage_path)
+                    att.ocr_text = ocr_res.get("full_text") or ""
+                    db.commit()
+                ocr_text = (att.ocr_text or "").strip()
+                if ocr_text:
+                    ocr_blocks.append(f"[Extracted OCR text from attached image '{att.filename}']:\n{ocr_text}")
+                else:
+                    ocr_blocks.append(f"[Attached image '{att.filename}' contains no legible extracted text]")
+        if vision_fallback_ocr:
+            vision_note = (
+                f"Active model ({model}) does not natively accept image inputs; extracted image text locally with PaddleOCR."
+            )
+
+    clean_doc_ids = [str(d).strip() for d in (document_ids or []) if str(d).strip()]
+    if clean_doc_ids:
+        docs_map = {
+            d.id: d
+            for d in db.query(DocumentRecord).filter(DocumentRecord.id.in_(clean_doc_ids)).all()
+            if current_user.role == "admin" or d.owner_id == current_user.id
+        }
+        matched_chunks: List[DocumentChunk] = []
+        tokens = [w for w in re.findall(r"[A-Za-z0-9]{2,}", query)][:8]
+        if tokens and docs_map:
+            fts_query = " OR ".join(tokens)
+            try:
+                rows = db.execute(
+                    sql_text(
+                        "SELECT chunk_id FROM document_chunks_fts WHERE document_chunks_fts MATCH :q LIMIT 15"
+                    ),
+                    {"q": fts_query},
+                ).fetchall()
+                hit_ids = [r[0] for r in rows]
+                if hit_ids:
+                    matched_chunks = (
+                        db.query(DocumentChunk)
+                        .filter(DocumentChunk.id.in_(hit_ids), DocumentChunk.document_id.in_(list(docs_map.keys())))
+                        .all()
+                    )
+            except Exception:
+                matched_chunks = []
+        if not matched_chunks and docs_map:
+            matched_chunks = (
+                db.query(DocumentChunk)
+                .filter(DocumentChunk.document_id.in_(list(docs_map.keys())))
+                .order_by(DocumentChunk.chunk_index.asc())
+                .limit(6)
+                .all()
+            )
+        for ch in matched_chunks[:6]:
+            doc_rec = docs_map.get(ch.document_id)
+            doc_name = doc_rec.filename if doc_rec else ch.document_id
+            page_num = ch.page_number or 1
+            snippet = (ch.content or "").strip()
+            citations.append(
+                {
+                    "document_id": ch.document_id,
+                    "filename": doc_name,
+                    "page": page_num,
+                    "section": ch.section_heading,
+                    "snippet": snippet[:240],
+                }
+            )
+            doc_blocks.append(f"[Source: {doc_name}, page {page_num}]\n{snippet[:1500]}")
+
+    return {
+        "attachments_meta": attachments_meta,
+        "images_payload": images_payload,
+        "ocr_blocks": ocr_blocks,
+        "citations": citations,
+        "doc_blocks": doc_blocks,
+        "vision_fallback_ocr": vision_fallback_ocr,
+        "vision_note": vision_note,
+    }
+
+
+@router.post("/chat/stream")
+async def chat_stream_endpoint(
+    req: ChatRequest,
+    request: Request,
+    current_user: User = Depends(set_user_context),
+):
+    """Streaming SSE chat completion supporting multi-turn history, images, doc citations, guardrails, and telemetry."""
+    from core.services.llm_service import stream_generate
+
+    query = getattr(req, "query", "") or ""
+    dataset_name = getattr(req, "dataset_name", None)
+    tenant_id = getattr(req, "tenant_id", None) or "default"
+
+    guard_res = guardrail_engine.sanitize_input(query)
+    sanitized_query = guard_res.sanitized_text
+
+    provider, model = _resolve_active_llm(
+        requested_model=getattr(req, "model", None),
+        requested_provider=getattr(req, "provider", None),
+    )
+    if not model or not provider:
+        async def unavailable_gen():
+            yield f"data: {json.dumps({'type': 'error', 'error': 'No local or configured AI model is active.', 'done': True})}\n\n"
+        return StreamingResponse(unavailable_gen(), media_type="text/event-stream")
+
+    context_blob = ""
+    if dataset_name:
+        db = SessionLocal()
+        try:
+            _, run = _latest_dataset_and_run(db, dataset_name)
+            if run:
+                eda = _stage_result(db, run.id, "EDAAgent") or {}
+                evaluation = _stage_result(db, run.id, "EvaluationAgent") or {}
+                training = _stage_result(db, run.id, "TrainingAgent") or {}
+                context_blob = json.dumps(
+                    {"eda_statistics": eda.get("statistics", {}), "training": training, "evaluation": evaluation},
+                    default=str,
+                )
+        finally:
+            db.close()
+
+    prior_messages: List[Dict[str, str]] = []
+    conv_id = req.conversation_id
+    prep: Dict[str, Any] = {
+        "attachments_meta": [],
+        "images_payload": [],
+        "ocr_blocks": [],
+        "citations": [],
+        "doc_blocks": [],
+        "vision_fallback_ocr": False,
+        "vision_note": None,
+    }
+
+    db_ctx = SessionLocal()
+    try:
+        prep = _prepare_chat_context_and_attachments(
+            db_ctx,
+            current_user,
+            sanitized_query,
+            provider,
+            model,
+            attachment_ids=req.attachment_ids,
+            document_ids=req.document_ids,
+        )
+        if conv_id:
+            conv = db_ctx.query(Conversation).filter_by(id=conv_id).first()
+            if conv and (current_user.role == "admin" or conv.owner_id == current_user.id):
+                if req.regenerate_message_id:
+                    target_msg = db_ctx.query(ChatMessage).filter_by(id=req.regenerate_message_id, conversation_id=conv_id).first()
+                    if target_msg and target_msg.role in ("agent", "assistant"):
+                        db_ctx.delete(target_msg)
+                        db_ctx.commit()
+                rows = (
+                    db_ctx.query(ChatMessage)
+                    .filter_by(conversation_id=conv_id)
+                    .order_by(ChatMessage.created_at.asc())
+                    .limit(12)
+                    .all()
+                )
+                for r in rows:
+                    prior_messages.append({
+                        "role": "assistant" if r.role in ("agent", "assistant") else "user",
+                        "content": r.content or "",
+                    })
+    finally:
+        db_ctx.close()
+
+    system_prompt = (
+        "You are Agentix, an analytical AI assistant. Be concise, truthful, and cite any provided context or document pages cleanly."
+    )
+    if context_blob:
+        system_prompt += f"\n\nActive dataset metrics & model context:\n{context_blob[:4000]}"
+    if prep["doc_blocks"]:
+        system_prompt += "\n\nGrounded document excerpts (cite filename & page when referencing):\n" + "\n---\n".join(prep["doc_blocks"])
+    if prep["ocr_blocks"]:
+        system_prompt += "\n\n" + "\n\n".join(prep["ocr_blocks"])
+
+    messages_payload = [{"role": "system", "content": system_prompt}, *prior_messages, {"role": "user", "content": sanitized_query}]
+
+    async def event_generator():
+        yield f"data: {json.dumps({'type': 'meta', 'provider': provider, 'model': model, 'pii_redacted': guard_res.pii_counts, 'vision_fallback_ocr': prep['vision_fallback_ocr'], 'vision_note': prep['vision_note'], 'citations': prep['citations'], 'attachments': prep['attachments_meta']})}\n\n"
+        accumulated: List[str] = []
+        done_meta: Dict[str, Any] = {}
+        try:
+            for chunk in stream_generate(
+                prompt=sanitized_query,
+                model=model,
+                provider=provider,
+                messages=messages_payload,
+                images=prep["images_payload"] or None,
+            ):
+                if await request.is_disconnected():
+                    return
+                if chunk.get("type") == "token":
+                    delta = chunk.get("delta", "")
+                    accumulated.append(delta)
+                    yield f"data: {json.dumps({'type': 'token', 'delta': delta})}\n\n"
+                elif chunk.get("type") == "done":
+                    done_meta = chunk
+                await asyncio.sleep(0)
+        except LLMUnavailableError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'error': str(exc), 'done': True})}\n\n"
+            return
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'error': str(exc), 'done': True})}\n\n"
+            return
+
+        full_text = "".join(accumulated).strip() or done_meta.get("text", "")
+        out_safe, out_checked = guardrail_engine.scan_output(full_text)
+        final_text = out_checked if out_safe else "Model output withheld due to internal policy check."
+
+        latency_ms = int(round(done_meta.get("latency_ms", 0) or 0))
+        approx_tokens = int(done_meta.get("approx_tokens", 0) or max(1, len(final_text.split())))
+        saved_conv_id = conv_id
+        user_msg_id = None
+        agent_msg_id = None
+        db_save = SessionLocal()
+        try:
+            conv = None
+            if saved_conv_id:
+                conv = db_save.query(Conversation).filter_by(id=saved_conv_id).first()
+                if conv and current_user.role != "admin" and conv.owner_id != current_user.id:
+                    conv = None
+            if not conv:
+                title = sanitized_query[:36] + ("..." if len(sanitized_query) > 36 else "")
+                conv = Conversation(title=title or "New Conversation", owner_id=current_user.id, tenant_id=tenant_id)
+                db_save.add(conv)
+                db_save.commit()
+                db_save.refresh(conv)
+            saved_conv_id = conv.id
+            if not req.regenerate_message_id:
+                um = ChatMessage(
+                    conversation_id=saved_conv_id,
+                    role="user",
+                    content=sanitized_query,
+                    attachments_json=json.dumps(prep["attachments_meta"]) if prep["attachments_meta"] else None,
+                )
+                db_save.add(um)
+                db_save.flush()
+                user_msg_id = um.id
+            am = ChatMessage(
+                conversation_id=saved_conv_id,
+                role="agent",
+                content=final_text,
+                model=model,
+                latency_ms=latency_ms,
+                tokens=approx_tokens,
+                cached=False,
+                guardrail_status="Layer 6 Certified",
+                citations_json=json.dumps(prep["citations"]) if prep["citations"] else None,
+            )
+            db_save.add(am)
+            db_save.flush()
+            agent_msg_id = am.id
+            conv.updated_at = datetime.utcnow()
+            db_save.commit()
+        except Exception as exc:
+            logger.warning(f"Failed saving streamed conversation: {exc}")
+            db_save.rollback()
+        finally:
+            db_save.close()
+
+        yield f"data: {json.dumps({'type': 'done', 'response': final_text, 'provider': provider, 'model': model, 'conversation_id': saved_conv_id, 'user_message_id': user_msg_id, 'message_id': agent_msg_id, 'latency_ms': latency_ms, 'approx_tokens': approx_tokens, 'pii_redacted': guard_res.pii_counts, 'vision_fallback_ocr': prep['vision_fallback_ocr'], 'vision_note': prep['vision_note'], 'citations': prep['citations'], 'attachments': prep['attachments_meta']})}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.post("/attachments/image", response_model=BaseResponse)
+async def upload_chat_image_attachment(
+    file: UploadFile = File(...),
+    conversation_id: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+):
+    """Validate (extension + magic bytes + size) and store an image attachment for multimodal chat."""
+    from core.services.attachments import save_image_attachment, serialize_attachment
+
+    raw = await file.read()
+    db = SessionLocal()
+    try:
+        record = save_image_attachment(
+            db,
+            owner_id=current_user.id,
+            filename=file.filename or "image.png",
+            raw=raw,
+            conversation_id=conversation_id,
+        )
+        return BaseResponse(status="success", message="Image attached", data=serialize_attachment(record))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        db.close()
+
+
+@router.get("/attachments/{att_id}/raw")
+async def get_chat_image_attachment_raw(
+    att_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Stream an owned image attachment back cleanly for conversation preview rendering."""
+    from core.services.attachments import resolve_attachment_path
+
+    db = SessionLocal()
+    try:
+        att = db.query(ChatAttachment).filter_by(id=att_id).first()
+        if not att:
+            raise HTTPException(status_code=404, detail="Attachment not found")
+        if current_user.role != "admin" and att.owner_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Forbidden")
+        path = resolve_attachment_path(att)
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="Attachment file missing on disk")
+        return FileResponse(str(path), media_type=att.mime_type, filename=att.filename)
+    finally:
+        db.close()
+
+
+class MessageFeedbackRequest(BaseModel):
+    feedback: Optional[str] = None
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/feedback", response_model=BaseResponse)
+async def set_message_feedback(
+    conversation_id: str,
+    message_id: str,
+    req: MessageFeedbackRequest,
+    current_user: User = Depends(get_current_user),
+):
+    db = SessionLocal()
+    try:
+        conv = db.query(Conversation).filter_by(id=conversation_id).first()
+        if not conv:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        if current_user.role != "admin" and conv.owner_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Forbidden")
+        msg = db.query(ChatMessage).filter_by(id=message_id, conversation_id=conversation_id).first()
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found")
+        val = (req.feedback or "").strip().lower()
+        msg.feedback = val if val in ("up", "down") else None
+        db.commit()
+        return BaseResponse(status="success", message="Feedback recorded", data={"id": msg.id, "feedback": msg.feedback})
+    finally:
+        db.close()
 
 
 # ---------------------------------------------------------------------------
@@ -986,6 +1721,9 @@ def get_conversation(conversation_id: str, current_user: User = Depends(set_user
                 "tokens": m.tokens,
                 "cached": m.cached,
                 "guardrail_status": m.guardrail_status,
+                "attachments": json.loads(m.attachments_json) if getattr(m, "attachments_json", None) else [],
+                "citations": json.loads(m.citations_json) if getattr(m, "citations_json", None) else [],
+                "feedback": getattr(m, "feedback", None),
                 "timestamp": m.created_at.strftime("%I:%M %p") if m.created_at else None,
             }
             for m in conv.messages
@@ -1078,19 +1816,24 @@ async def list_mcp_tools():
 
 
 @router.post("/mcp/execute", response_model=BaseResponse)
-async def execute_mcp_tool(req: MCPExecuteRequest):
-    """Executes a governed MCP tool with schema validation and role authorization."""
-    perms = req.user_permissions or ["DATASET_READ", "MODEL_EVALUATE"]
+async def execute_mcp_tool(
+    req: MCPExecuteRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Executes a governed MCP tool with schema validation and server-verified role authorization."""
+    perms = get_user_permissions(getattr(current_user, "role", "viewer") or "viewer")
     try:
         result = mcp_registry.execute_tool(
             tool_name=req.tool_name,
             arguments=req.arguments,
             user_permissions=perms,
             tenant_id=req.tenant_id or "default",
-            user_id=req.user_id or "anonymous",
+            user_id=current_user.id,
         )
         return BaseResponse(status="success", message="Tool execution succeeded", data=result)
-    except (PermissionError, ValueError, KeyError) as e:
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except (ValueError, KeyError) as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Tool execution failed: {str(e)}")
@@ -1149,7 +1892,7 @@ async def ai_models_endpoint(provider: Optional[str] = None, refresh: bool = Fal
     """List available local & API-key cloud models, optionally refreshed live from provider APIs."""
     if provider:
         prov = provider.lower()
-        if prov in ("gemini", "openai", "anthropic"):
+        if prov in ("gemini", "openai", "anthropic", "openai_compatible"):
             discovered = ModelRegistry.discover_cloud_models(prov, force_refresh=refresh)
             return BaseResponse(status="success", message="OK", data=discovered)
         elif prov == "ollama":
@@ -1173,7 +1916,7 @@ async def start_ollama_daemon_endpoint():
     import subprocess
     import time as _t
 
-    if os.getenv("ENVIRONMENT", "development") == "production":
+    if os.getenv("ENVIRONMENT", "development") == "production" and os.getenv("AGENTIX_DESKTOP_MODE", "").lower() != "true":
         raise HTTPException(
             status_code=400,
             detail="Local Ollama daemon cannot be started in cloud production mode. Configure a cloud API provider instead.",
@@ -1207,11 +1950,12 @@ async def start_ollama_daemon_endpoint():
 async def ai_discover_models_endpoint(req: AIModelDiscoveryRequest):
     """Discover available models for a specific provider using a supplied or already-configured API key."""
     prov = req.provider.lower()
-    if prov in ("gemini", "openai", "anthropic"):
+    if prov in ("gemini", "openai", "anthropic", "openai_compatible"):
         discovered = ModelRegistry.discover_cloud_models(
             prov,
             api_key=req.api_key,
             force_refresh=req.force_refresh,
+            base_url=req.base_url,
         )
         return BaseResponse(status="success", message="OK", data=discovered)
     from core.services.llm_service import test_provider_connection
@@ -1236,13 +1980,131 @@ async def ai_discover_models_endpoint(req: AIModelDiscoveryRequest):
 
 @router.post("/ai/config", response_model=BaseResponse)
 async def ai_config_update_endpoint(req: AIConfigUpdateRequest):
-    """Update active provider, selected model, inference policy, and server-side API keys."""
+    """Update active provider, selected model, inference policy, and OS Keychain keys."""
     from core.services.llm_service import save_runtime_ai_config
     payload = req.model_dump(exclude_none=True)
-    masked = save_runtime_ai_config(payload)
+    try:
+        masked = save_runtime_ai_config(payload)
+    except LLMUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     registry = ModelRegistry.get_registry()
     registry["config"] = masked
     return BaseResponse(status="success", message="AI configuration updated", data=registry)
+
+
+class AIKeySaveRequest(BaseModel):
+    api_key: str
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
+class OllamaPullRequest(BaseModel):
+    model: str
+
+
+@router.get("/ai/keys", response_model=BaseResponse)
+async def ai_keys_status_endpoint(current_user: User = Depends(get_current_user)):
+    """Return masked OS Keychain credential status for cloud AI providers."""
+    from core.services.llm_service import get_provider_key_status
+    from core.security.credentials import credential_store
+    return BaseResponse(
+        status="success",
+        message="OK",
+        data={
+            "storage_backend": credential_store.storage_backend_name(),
+            "keys": get_provider_key_status(),
+        },
+    )
+
+
+@router.post("/ai/keys/{provider}", response_model=BaseResponse)
+async def ai_keys_save_endpoint(
+    provider: str,
+    req: AIKeySaveRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Store an API key securely in the OS Keychain / Credential Manager."""
+    from core.services.llm_service import save_runtime_ai_config, set_provider_api_key
+    try:
+        res = set_provider_api_key(provider, req.api_key)
+        extras: Dict[str, Any] = {}
+        if provider.lower() == "openai_compatible":
+            if req.base_url:
+                extras["openai_compatible_base_url"] = req.base_url
+            if req.model:
+                extras["openai_compatible_model"] = req.model
+        if extras:
+            save_runtime_ai_config(extras)
+        return BaseResponse(status="success", message=f"Saved {provider} credential to {res['storage_backend']}", data=res)
+    except (ValueError, LLMUnavailableError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/ai/keys/{provider}", response_model=BaseResponse)
+async def ai_keys_delete_endpoint(
+    provider: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a provider API key from OS Keychain / Credential Manager."""
+    from core.services.llm_service import delete_provider_api_key
+    try:
+        res = delete_provider_api_key(provider)
+        return BaseResponse(status="success", message=f"Removed {provider} credential", data=res)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/ai/ollama/running", response_model=BaseResponse)
+async def ollama_running_models_endpoint():
+    """Return currently active Ollama models in memory (/api/ps)."""
+    return BaseResponse(status="success", message="OK", data={"models": ModelRegistry.get_running_ollama_models()})
+
+
+@router.get("/ai/ollama/models/{model_name:path}/show", response_model=BaseResponse)
+async def ollama_show_model_endpoint(model_name: str):
+    """Inspect Ollama model capabilities (vision vs text-only, context window) via /api/show."""
+    info = ModelRegistry.inspect_ollama_model(model_name)
+    return BaseResponse(status="success", message="OK", data=info)
+
+
+@router.post("/ai/ollama/pull")
+async def ollama_pull_model_endpoint(
+    req: OllamaPullRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    """Stream Ollama model download progress via SSE with disconnect cancellation."""
+    from core.services.llm_service import pull_ollama_model_stream
+    cancel_event = threading.Event()
+
+    async def event_generator():
+        try:
+            for item in pull_ollama_model_stream(req.model, cancel_event=cancel_event):
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                yield f"data: {json.dumps(item)}\n\n"
+                await asyncio.sleep(0)
+        except LLMUnavailableError as exc:
+            yield f"data: {json.dumps({'status': 'error', 'error': str(exc), 'done': True})}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'status': 'error', 'error': str(exc), 'done': True})}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.delete("/ai/ollama/models/{model_name:path}", response_model=BaseResponse)
+async def ollama_delete_model_endpoint(
+    model_name: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a locally pulled Ollama model."""
+    from core.services.llm_service import delete_ollama_model
+    try:
+        res = delete_ollama_model(model_name)
+        return BaseResponse(status="success", message=f"Deleted model {model_name}", data=res)
+    except (ValueError, LLMUnavailableError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/ai/test-connection", response_model=BaseResponse)
@@ -1362,9 +2224,12 @@ async def connector_websocket_endpoint(websocket: WebSocket, token: Optional[str
             msg_type = msg.get("type")
 
             if msg_type == "heartbeat":
-                connector_manager.update_heartbeat(user_id, msg.get("meta"))
+                meta = msg.get("meta") if isinstance(msg.get("meta"), dict) else {
+                    k: msg[k] for k in ("ollama_online", "models", "version") if k in msg
+                }
+                connector_manager.update_heartbeat(user_id, meta)
                 await websocket.send_text(json.dumps({"type": "heartbeat_ack", "timestamp": time.time()}))
-            elif msg_type == "inference_response":
+            elif msg_type in ("inference_response", "task_result"):
                 task_id = msg.get("task_id")
                 if task_id:
                     connector_manager.resolve_task(task_id, msg_raw)
@@ -1436,10 +2301,10 @@ async def workflow_status(run_id: str):
 
 
 @router.get("/dashboard-metrics", response_model=BaseResponse)
-async def dashboard_metrics_endpoint():
+async def dashboard_metrics_endpoint(current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
-        user_id = current_user_id.get() or "guest_user"
+        user_id = current_user.id or current_user_id.get() or "guest_user"
         query = db.query(WorkflowRun)
         if user_id not in ("guest_user", "default", "default-user"):
             latest_run = query.filter_by(owner_id=user_id).order_by(WorkflowRun.created_at.desc()).first()
@@ -1530,23 +2395,24 @@ async def system_health_endpoint():
 
 @router.get("/storage", response_model=BaseResponse)
 async def storage_endpoint():
-    """Real disk usage for the uploaded-dataset directory and the volume it
-    lives on. Replaces a frontend call to an endpoint that never existed."""
-    upload_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../data/temp")
-    used_by_datasets_bytes = 0
-    if os.path.isdir(upload_dir):
-        for root, _dirs, files in os.walk(upload_dir):
-            for name in files:
-                try:
-                    used_by_datasets_bytes += os.path.getsize(os.path.join(root, name))
-                except OSError:
-                    pass
-    disk_total, _disk_used, disk_free = shutil.disk_usage(upload_dir if os.path.isdir(upload_dir) else ".")
+    """Real disk usage for the persistent OS Agentix data directories."""
+    data_root = str(get_data_root())
+    upload_dir = str(get_temp_uploads_dir())
+    used_by_data_bytes = 0
+    for target_dir in {data_root, upload_dir}:
+        if os.path.isdir(target_dir):
+            for root, _dirs, files in os.walk(target_dir):
+                for name in files:
+                    try:
+                        used_by_data_bytes += os.path.getsize(os.path.join(root, name))
+                    except OSError:
+                        pass
+    disk_total, _disk_used, disk_free = shutil.disk_usage(data_root if os.path.isdir(data_root) else ".")
     return BaseResponse(
         status="success",
         message="OK",
         data={
-            "used_gb": round(used_by_datasets_bytes / (1024 ** 3), 2),
+            "used_gb": round(used_by_data_bytes / (1024 ** 3), 2),
             "total_gb": round(disk_total / (1024 ** 3), 2),
             "free_gb": round(disk_free / (1024 ** 3), 2),
         },
@@ -1559,10 +2425,10 @@ async def model_registry_endpoint():
 
 
 @router.get("/experiment-runs", response_model=BaseResponse)
-async def experiment_runs_endpoint(dataset_name: Optional[str] = None):
+async def experiment_runs_endpoint(dataset_name: Optional[str] = None, current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
-        user_id = current_user_id.get() or "guest_user"
+        user_id = current_user.id or current_user_id.get() or "guest_user"
         query = db.query(WorkflowRun)
         if user_id not in ("guest_user", "default", "default-user"):
             query = query.filter_by(owner_id=user_id)
@@ -1575,11 +2441,21 @@ async def experiment_runs_endpoint(dataset_name: Optional[str] = None):
 
         data = []
         for run in runs:
-            evaluation = _stage_result(db, run.id, "EvaluationAgent")
+            evaluation = _stage_result(db, run.id, "EvaluationAgent") or {}
+            training = _stage_result(db, run.id, "TrainingAgent") or {}
+            ds = db.query(Dataset).filter_by(id=run.dataset_id).first() if run.dataset_id else None
+            score = training.get("best_score") or evaluation.get("accuracy") or evaluation.get("r2")
             data.append({
                 "run_id": run.id,
+                "dataset_name": ds.name if ds else "Unknown Dataset",
+                "dataset": ds.name if ds else "Unknown Dataset",
+                "best_model": training.get("best_model") or training.get("model_type") or "AutoML Pipeline",
+                "model": training.get("best_model") or training.get("model_type") or "AutoML Pipeline",
+                "task_type": training.get("problem_type") or (ds.problem_type if ds else "tabular"),
+                "accuracy": score,
                 "status": run.status,
-                "created_at": run.created_at.isoformat(),
+                "created_at": run.created_at.isoformat() if run.created_at else None,
+                "timestamp": run.created_at.strftime("%Y-%m-%d %H:%M") if run.created_at else None,
                 "execution_time": run.execution_time,
                 "metrics": evaluation,
             })
@@ -1589,11 +2465,56 @@ async def experiment_runs_endpoint(dataset_name: Optional[str] = None):
 
 
 @router.get("/dataset-versions", response_model=BaseResponse)
-async def dataset_versions_endpoint(dataset_name: str):
-    # There is no dataset-versioning system in this codebase - each pipeline
-    # run overwrites the same parquet path rather than keeping history, so
-    # there is nothing real to report here yet.
-    raise HTTPException(status_code=501, detail="Dataset versioning is not implemented yet.")
+async def dataset_versions_endpoint(dataset_name: str, current_user: User = Depends(set_user_context)):
+    from core.models.models import DatasetVersion
+
+    db = SessionLocal()
+    try:
+        ds, _ = _latest_dataset_and_run(db, dataset_name)
+        if not ds:
+            return BaseResponse(status="success", message="OK", data={"versions": []})
+        versions = (
+            db.query(DatasetVersion)
+            .filter_by(dataset_id=ds.id)
+            .order_by(DatasetVersion.version_number.desc())
+            .all()
+        )
+        if not versions:
+            return BaseResponse(
+                status="success",
+                message="OK",
+                data={
+                    "versions": [
+                        {
+                            "id": ds.id,
+                            "version_number": 1,
+                            "summary": "Initial ingested snapshot",
+                            "rows": ds.rows,
+                            "columns": ds.columns,
+                            "created_at": ds.created_at.isoformat() if ds.created_at else None,
+                        }
+                    ]
+                },
+            )
+        return BaseResponse(
+            status="success",
+            message="OK",
+            data={
+                "versions": [
+                    {
+                        "id": v.id,
+                        "version_number": v.version_number,
+                        "summary": v.summary,
+                        "rows": v.rows,
+                        "columns": v.columns,
+                        "created_at": v.created_at.isoformat() if v.created_at else None,
+                    }
+                    for v in versions
+                ]
+            },
+        )
+    finally:
+        db.close()
 
 
 @router.post("/dataset-versions/rollback", response_model=BaseResponse)
@@ -1651,10 +2572,10 @@ async def benchmark_stats_endpoint():
 
 
 @router.get("/recent-activity", response_model=BaseResponse)
-async def recent_activity_endpoint():
+async def recent_activity_endpoint(current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
-        user_id = current_user_id.get() or "guest_user"
+        user_id = current_user.id or current_user_id.get() or "guest_user"
         query = db.query(WorkflowRun)
         if user_id not in ("guest_user", "default", "default-user"):
             query = query.filter_by(owner_id=user_id)
