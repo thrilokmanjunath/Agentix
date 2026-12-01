@@ -1,13 +1,14 @@
 fastapi
 uvicorn
 pandas
+numpy>=1.24,<2.4
 scikit-learn
-numpy
 requests
 langgraph
 pydantic
 pydantic-settings
 pyjwt[crypto]
+cryptography
 aiofiles
 psutil
 redis
@@ -31,6 +32,16 @@ fakeredis
 xgboost
 lightgbm
 catboost
+shap
 fastparquet
 dask[dataframe]
 qrcode>=8.0
+keyring>=25.0
+pymupdf>=1.25
+python-docx>=1.1
+python-pptx>=1.0
+reportlab>=4.2
+paddlepaddle>=3.0.0; sys_platform != 'darwin' or platform_machine == 'arm64'
+paddleocr>=3.0.0; sys_platform != 'darwin' or platform_machine == 'arm64'
+pytest
+httpx

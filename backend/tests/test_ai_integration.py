@@ -64,7 +64,7 @@ def test_test_provider_connection_reporting():
     assert res_ollama["provider"] == "ollama"
 
     res_missing_cloud = check_provider_connection("openai")
-    assert res_missing_cloud["status"] in ("configured", "unconfigured", "connected")
+    assert res_missing_cloud["status"] in ("configured", "unconfigured", "connected", "invalid_key")
 
 
 def test_model_selection_for_available_api_key(monkeypatch):

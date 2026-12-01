@@ -129,24 +129,30 @@ async def test_jobs_idor_and_tenant_isolation():
         db.add(run)
         db.commit()
 
+        attacker = User(id="tenant_attacker_user", email="attacker@example.com", hashed_password="x", role="user", is_active=True)
+        owner = User(id="tenant_legitimate_user", email="alice@example.com", hashed_password="x", role="user", is_active=True)
+
         # Simulate attacker Bob attempting to view tenant Alice's run
-        token = current_user_id.set("tenant_attacker_user")
-        try:
-            with pytest.raises(HTTPException) as exc_info:
-                await routes_jobs.get_job_status(test_run_id)
-            assert exc_info.value.status_code == 403
-            assert "Forbidden" in exc_info.value.detail
-        finally:
-            current_user_id.reset(token)
+        with pytest.raises(HTTPException) as exc_info:
+            await routes_jobs.get_job_status(test_run_id, current_user=attacker)
+        assert exc_info.value.status_code == 403
+        assert "Forbidden" in exc_info.value.detail
 
         # Simulate legitimate owner Alice viewing their run
-        token = current_user_id.set("tenant_legitimate_user")
+        res = await routes_jobs.get_job_status(test_run_id, current_user=owner)
+        assert res["job_id"] == test_run_id
+        assert res["status"] == "completed"
+
+        # Verify HTTP route IDOR via FastAPI dependency overrides too
+        app.dependency_overrides[get_current_user] = lambda: attacker
         try:
-            res = await routes_jobs.get_job_status(test_run_id)
-            assert res["job_id"] == test_run_id
-            assert res["status"] == "completed"
+            http_forbidden = client.get(f"/api/v1/jobs/{test_run_id}")
+            assert http_forbidden.status_code == 403
         finally:
-            current_user_id.reset(token)
+            app.dependency_overrides[get_current_user] = lambda: owner
+            http_ok = client.get(f"/api/v1/jobs/{test_run_id}")
+            assert http_ok.status_code == 200
+            app.dependency_overrides.pop(get_current_user, None)
     finally:
         cleanup = db.query(WorkflowRun).filter_by(id=test_run_id).first()
         if cleanup:

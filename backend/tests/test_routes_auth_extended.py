@@ -41,10 +41,12 @@ def auth_user():
     db.commit()
     db.close()
 
-def test_google_verify_endpoint(auth_user):
+def test_google_verify_endpoint(auth_user, monkeypatch):
     user, _ = auth_user
-    # Mocking verify_google_claims
-    res = client.post(
+    from core.api.v1 import routes_auth
+
+    # Reject raw unsigned claims payloads
+    res_unsigned = client.post(
         "/api/v1/auth/google/verify",
         json={"claims": {
             "iss": "https://accounts.google.com",
@@ -53,6 +55,24 @@ def test_google_verify_endpoint(auth_user):
             "email_verified": True,
             "sub": "mock-google-sub-7766",
         }}
+    )
+    assert res_unsigned.status_code == 400
+
+    # Accept verified Google ID tokens
+    monkeypatch.setattr(
+        routes_auth,
+        "verify_google_id_token",
+        lambda token: {
+            "iss": "https://accounts.google.com",
+            "aud": "mock-aud",
+            "email": user.email,
+            "email_verified": True,
+            "sub": "mock-google-sub-7766",
+        },
+    )
+    res = client.post(
+        "/api/v1/auth/google/verify",
+        json={"id_token": "mock-signed-google-jwt"},
     )
     assert res.status_code == 200
     data = res.json()

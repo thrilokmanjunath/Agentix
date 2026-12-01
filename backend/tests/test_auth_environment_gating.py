@@ -50,11 +50,16 @@ def test_no_dev_bypass_outside_development(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _restore_auth_module():
+    import core.auth as auth_module
+    orig_get_current_user = auth_module.get_current_user
+    orig_set_user_context = auth_module.set_user_context
+    orig_get_current_admin = auth_module.get_current_admin
     yield
     import os
 
     os.environ.pop("ENVIRONMENT", None)
     os.environ.pop("JWT_SECRET_KEY", None)
-    import core.auth as auth_module
-
     importlib.reload(auth_module)
+    auth_module.get_current_user = orig_get_current_user
+    auth_module.set_user_context = orig_set_user_context
+    auth_module.get_current_admin = orig_get_current_admin
