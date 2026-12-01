@@ -29,7 +29,6 @@ import {
   FileText,
   BarChart2,
   Sliders,
-  Compass,
   CornerDownLeft,
   X,
   Trash2,
@@ -37,8 +36,12 @@ import {
   MoreVertical,
   AlertTriangle,
   KeyRound,
-  RefreshCw
+  RefreshCw,
+  Eye,
+  Square,
+  Image as ImageIcon
 } from 'lucide-react';
+import { AgentixLogo } from '@/components/AgentixLogo';
 import { usePlatformStore } from '@/store/platformStore';
 import { Badge } from '@/components/ui/Badge';
 
@@ -48,7 +51,19 @@ interface AvailableModelItem {
   providerName: string;
   isLocal: boolean;
   daemonRunning?: boolean;
+  supportsVision?: boolean;
   size?: string;
+}
+
+interface AttachedImageItem {
+  localId: string;
+  id?: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewUrl: string;
+  uploading?: boolean;
+  error?: string;
 }
 
 interface Message {
@@ -62,6 +77,53 @@ interface Message {
   tokens?: number;
   cached?: boolean;
   guardrailStatus?: string;
+  attachments?: Array<{ id?: string; filename: string; mime_type: string; url?: string; previewUrl?: string }>;
+  citations?: Array<{ document_id: string; filename: string; page: number; snippet?: string }>;
+  visionFallbackOcr?: boolean;
+  visionNote?: string | null;
+  feedback?: 'up' | 'down' | null;
+}
+
+function AuthenticatedAttachmentImage({
+  att,
+}: {
+  att: { id?: string; filename: string; url?: string; previewUrl?: string };
+}) {
+  const [src, setSrc] = React.useState<string>(att.previewUrl || '');
+
+  React.useEffect(() => {
+    if (att.previewUrl || !att.url) return;
+    let active = true;
+    let objUrl = '';
+    backendFetch(att.url)
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((blob) => {
+        if (!active || !blob) return;
+        objUrl = URL.createObjectURL(blob);
+        setSrc(objUrl);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [att.previewUrl, att.url]);
+
+  if (!src) {
+    return (
+      <div className="w-28 h-20 rounded-xl bg-black/20 border border-white/15 flex flex-col items-center justify-center p-2 text-[10px]">
+        <ImageIcon size={16} />
+        <span className="truncate max-w-full mt-1">{att.filename}</span>
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={att.filename}
+      className="max-h-44 max-w-[260px] rounded-xl object-cover border border-white/15 shadow-xs"
+    />
+  );
 }
 
 interface Thread {
@@ -117,6 +179,10 @@ export default function AgentConsolePage() {
   const [feedbackGiven, setFeedbackGiven] = useState<{ [id: string]: 'up' | 'down' }>({});
   const [deepThinking, setDeepThinking] = useState(false);
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
+  const [attachedImages, setAttachedImages] = useState<AttachedImageItem[]>([]);
+  const [availableDocs, setAvailableDocs] = useState<any[]>([]);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const [availableModels, setAvailableModels] = useState<AvailableModelItem[]>([]);
   const [activeModel, setActiveModel] = useState<string>('No model detected');
@@ -129,9 +195,14 @@ export default function AgentConsolePage() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   const currentThread = threads.find(t => t.id === activeThreadId) || (threads.length > 0 ? threads[0] : null);
   const messages = React.useMemo(() => currentThread?.messages || [], [currentThread]);
+  const activeModelMeta = React.useMemo(
+    () => availableModels.find((m) => m.name === activeModel && m.provider === activeProvider),
+    [availableModels, activeModel, activeProvider]
+  );
 
   const hydrateModelsFromRegistry = (data: any) => {
     if (!data) return;
@@ -142,6 +213,7 @@ export default function AgentConsolePage() {
       providerName: m.provider_name || m.provider || 'Local Engine',
       isLocal: Boolean(m.is_local),
       daemonRunning: m.daemon_running !== false,
+      supportsVision: Boolean(m.supports_vision),
       size: m.size,
     }));
 
@@ -181,9 +253,16 @@ export default function AgentConsolePage() {
     }
   };
 
-  // Query detected local & configured API-key models on mount
+  // Query detected local & configured API-key models + indexed documents on mount
   useEffect(() => {
     fetchAvailableModels(false);
+    backendFetch('/api/v1/documents')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        const docs = json?.data?.documents || json?.documents || [];
+        if (Array.isArray(docs)) setAvailableDocs(docs);
+      })
+      .catch(() => {});
   }, []);
 
   // Close model dropdown on outside click
@@ -282,8 +361,16 @@ export default function AgentConsolePage() {
               latencyMs: m.latency_ms,
               tokens: m.tokens,
               cached: m.cached,
-              guardrailStatus: m.guardrail_status || 'Layer 6 Certified'
+              guardrailStatus: m.guardrail_status || 'Layer 6 Certified',
+              attachments: Array.isArray(m.attachments) ? m.attachments : [],
+              citations: Array.isArray(m.citations) ? m.citations : [],
+              feedback: m.feedback || null,
             }));
+            const fbMap: { [id: string]: 'up' | 'down' } = {};
+            for (const mm of mappedMsgs) {
+              if (mm.feedback === 'up' || mm.feedback === 'down') fbMap[mm.id] = mm.feedback;
+            }
+            setFeedbackGiven((prev) => ({ ...prev, ...fbMap }));
             setThreads(prev => prev.map(t => t.id === activeThreadId ? { ...t, messages: mappedMsgs, title: conv.title } : t));
           }
         }
@@ -415,8 +502,121 @@ export default function AgentConsolePage() {
     }
   };
 
-  const handleSend = async (textOverride?: string) => {
-    const textToSend = (textOverride || inputValue).trim();
+  const handleAttachFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files || []);
+    for (const file of list) {
+      const lower = file.name.toLowerCase();
+      const isImage =
+        file.type.startsWith('image/') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.webp');
+      const isDocument =
+        lower.endsWith('.pdf') ||
+        lower.endsWith('.docx') ||
+        lower.endsWith('.pptx') ||
+        lower.endsWith('.xlsx') ||
+        lower.endsWith('.txt') ||
+        lower.endsWith('.csv');
+
+      if (isImage) {
+        const localId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const previewUrl = URL.createObjectURL(file);
+        setAttachedImages((prev) => [
+          ...prev,
+          {
+            localId,
+            filename: file.name,
+            mimeType: file.type || 'image/png',
+            sizeBytes: file.size,
+            previewUrl,
+            uploading: true,
+          },
+        ]);
+        const form = new FormData();
+        form.append('file', file);
+        if (activeThreadId) form.append('conversation_id', activeThreadId);
+        try {
+          const res = await backendFetch('/api/v1/platform/attachments/image', {
+            method: 'POST',
+            body: form,
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            setAttachedImages((prev) =>
+              prev.map((a) =>
+                a.localId === localId ? { ...a, uploading: false, error: data?.detail || 'Upload failed' } : a
+              )
+            );
+            showToast(data?.detail || `Failed to attach ${file.name}`, 'error');
+          } else {
+            const attId = data?.data?.id;
+            setAttachedImages((prev) =>
+              prev.map((a) => (a.localId === localId ? { ...a, id: attId, uploading: false } : a))
+            );
+          }
+        } catch {
+          setAttachedImages((prev) =>
+            prev.map((a) => (a.localId === localId ? { ...a, uploading: false, error: 'Network error' } : a))
+          );
+        }
+      } else if (isDocument) {
+        const form = new FormData();
+        form.append('file', file);
+        try {
+          const res = await backendFetch('/api/v1/documents/upload', {
+            method: 'POST',
+            body: form,
+          });
+          if (res.ok) {
+            const json = await res.json();
+            const docId = json?.data?.document?.id || json?.document?.id;
+            if (docId) {
+              setSelectedDocIds((prev) => Array.from(new Set([...prev, docId])));
+              setAvailableDocs((prev) => [{ id: docId, filename: file.name, status: 'processing' }, ...prev]);
+              showToast(`Document '${file.name}' queued for PaddleOCR grounding`, 'success');
+            }
+          } else {
+            setAttachedFile(file);
+          }
+        } catch {
+          setAttachedFile(file);
+        }
+      } else {
+        setAttachedFile(file);
+      }
+    }
+  };
+
+  const handleStopStreaming = () => {
+    streamAbortRef.current?.abort();
+  };
+
+  const handleFeedback = async (msgId: string, rating: 'up' | 'down') => {
+    setFeedbackGiven((prev) => ({ ...prev, [msgId]: rating }));
+    if (!activeThreadId || msgId.startsWith('init-') || msgId.startsWith('agent-') || msgId.startsWith('err-')) {
+      return;
+    }
+    try {
+      await backendFetch(`/api/v1/platform/conversations/${activeThreadId}/messages/${msgId}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ feedback: rating }),
+      });
+    } catch {
+      // keep optimistic UI state
+    }
+  };
+
+  const handleSend = async (textOverride?: string, regenerateMessageId?: string) => {
+    const hasImages = attachedImages.some((a) => a.id && !a.error);
+    if (attachedImages.some((a) => a.uploading)) {
+      showToast('Wait for image upload to finish...', 'error');
+      return;
+    }
+    const rawText = (textOverride ?? inputValue).trim();
+    const textToSend = rawText || (hasImages ? 'Analyze the attached image(s) carefully.' : '');
     if (!textToSend || isTyping) return;
 
     let targetConvId = activeThreadId;
@@ -437,104 +637,240 @@ export default function AgentConsolePage() {
       }
     }
 
-    const userMessage: Message = {
-      id: `msg-${Date.now()}`,
-      role: 'user',
-      content: attachedFile ? `[Attached: ${attachedFile.name}]\n\n${textToSend}` : textToSend,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
+    const readyImgs = attachedImages.filter((a) => a.id && !a.error);
+    const attIds = readyImgs.map((a) => a.id as string);
+    const userAttachmentsMeta = readyImgs.map((a) => ({
+      id: a.id,
+      filename: a.filename,
+      mime_type: a.mimeType,
+      previewUrl: a.previewUrl,
+    }));
 
-    setThreads(prev => {
-      const exists = prev.some(t => t.id === targetConvId);
-      if (!exists) {
-        return [{
-          id: targetConvId,
-          title: textToSend.slice(0, 36) + (textToSend.length > 36 ? '...' : ''),
-          timestamp: 'Just now',
-          dateGroup: 'Today',
-          messages: [userMessage]
-        }, ...prev];
-      }
-      return prev.map(t => {
-        if (t.id === targetConvId) {
-          const isDefault = t.title === 'New Analysis' || t.title === 'New Investigation';
-          return {
-            ...t,
-            title: isDefault ? textToSend.slice(0, 36) + (textToSend.length > 36 ? '...' : '') : t.title,
-            messages: [...t.messages, userMessage]
-          };
+    if (!regenerateMessageId) {
+      const userMessage: Message = {
+        id: `msg-${Date.now()}`,
+        role: 'user',
+        content: attachedFile ? `[Attached: ${attachedFile.name}]\n\n${textToSend}` : textToSend,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        attachments: userAttachmentsMeta,
+      };
+
+      setThreads(prev => {
+        const exists = prev.some(t => t.id === targetConvId);
+        if (!exists) {
+          return [{
+            id: targetConvId,
+            title: textToSend.slice(0, 36) + (textToSend.length > 36 ? '...' : ''),
+            timestamp: 'Just now',
+            dateGroup: 'Today',
+            messages: [userMessage]
+          }, ...prev];
         }
-        return t;
+        return prev.map(t => {
+          if (t.id === targetConvId) {
+            const isDefault = t.title === 'New Analysis' || t.title === 'New Investigation';
+            return {
+              ...t,
+              title: isDefault ? textToSend.slice(0, 36) + (textToSend.length > 36 ? '...' : '') : t.title,
+              messages: [...t.messages, userMessage]
+            };
+          }
+          return t;
+        });
       });
-    });
 
-    setInputValue('');
-    setAttachedFile(null);
-    if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      setInputValue('');
+      setAttachedFile(null);
+      setAttachedImages([]);
+      if (textareaRef.current) textareaRef.current.style.height = 'auto';
+    } else {
+      setThreads(prev =>
+        prev.map(t =>
+          t.id === targetConvId
+            ? { ...t, messages: t.messages.filter(m => m.id !== regenerateMessageId) }
+            : t
+        )
+      );
+    }
+
+    const streamMsgId = `agent-${Date.now()}`;
+    const placeholderAgentMsg: Message = {
+      id: streamMsgId,
+      role: 'agent',
+      content: '',
+      model: activeModel,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      guardrailStatus: 'Layer 6 Certified',
+    };
+    setThreads(prev =>
+      prev.map(t => (t.id === targetConvId ? { ...t, messages: [...t.messages, placeholderAgentMsg] } : t))
+    );
+
     setIsTyping(true);
-
     const startTime = performance.now();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
     try {
-      const res = await backendFetch('/api/v1/platform/chat', {
+      const res = await backendFetch('/api/v1/platform/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           query: textToSend,
           dataset_name: selectedDataset || '',
           conversation_id: targetConvId,
           model: activeModel !== 'No model detected' ? activeModel : undefined,
           provider: activeProvider || undefined,
-        })
+          attachment_ids: attIds.length > 0 ? attIds : undefined,
+          document_ids: selectedDocIds.length > 0 ? selectedDocIds : undefined,
+          regenerate_message_id: regenerateMessageId || undefined,
+        }),
       });
-      const data = await res.json();
-      const latency = Math.round(performance.now() - startTime);
-      const isCached = data?.data?.cached || latency < 35;
-      const responseText = data?.data?.response || data?.message || 'Analysis complete.';
-      const usedModel = data?.data?.model || activeModel;
 
-      const agentMessage: Message = {
-        id: `agent-${Date.now()}`,
-        role: 'agent',
-        content: responseText,
-        model: usedModel,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        latencyMs: latency,
-        tokens: Math.max(24, Math.round(responseText.length / 4)),
-        cached: isCached,
-        guardrailStatus: 'Layer 6 Certified'
-      };
+      if (!res.ok || !res.body) {
+        throw new Error(`HTTP ${res.status}`);
+      }
 
-      setThreads(prev => prev.map(t => {
-        if (t.id === targetConvId) {
-          return { ...t, messages: [...t.messages, agentMessage] };
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamText = '';
+      let metaInfo: any = {};
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop() || '';
+        for (const evBlock of events) {
+          const line = evBlock.replace(/^data:\s*/, '').trim();
+          if (!line) continue;
+          let ev: any;
+          try {
+            ev = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (ev.type === 'meta') {
+            metaInfo = ev;
+            setThreads(prev =>
+              prev.map(t =>
+                t.id === targetConvId
+                  ? {
+                      ...t,
+                      messages: t.messages.map(m =>
+                        m.id === streamMsgId
+                          ? {
+                              ...m,
+                              model: ev.model || m.model,
+                              visionFallbackOcr: Boolean(ev.vision_fallback_ocr),
+                              visionNote: ev.vision_note || null,
+                              citations: Array.isArray(ev.citations) ? ev.citations : m.citations,
+                            }
+                          : m
+                      ),
+                    }
+                  : t
+              )
+            );
+          } else if (ev.type === 'token') {
+            streamText += ev.delta || '';
+            const snapshot = streamText;
+            setThreads(prev =>
+              prev.map(t =>
+                t.id === targetConvId
+                  ? {
+                      ...t,
+                      messages: t.messages.map(m => (m.id === streamMsgId ? { ...m, content: snapshot } : m)),
+                    }
+                  : t
+              )
+            );
+          } else if (ev.type === 'error') {
+            throw new Error(ev.error || 'Inference failed');
+          } else if (ev.type === 'done') {
+            const finalContent = ev.response || streamText || 'Analysis complete.';
+            const finalId = ev.message_id || streamMsgId;
+            setThreads(prev =>
+              prev.map(t =>
+                t.id === targetConvId
+                  ? {
+                      ...t,
+                      messages: t.messages.map(m =>
+                        m.id === streamMsgId
+                          ? {
+                              ...m,
+                              id: finalId,
+                              content: finalContent,
+                              model: ev.model || metaInfo.model || m.model,
+                              latencyMs: ev.latency_ms ?? Math.round(performance.now() - startTime),
+                              tokens: ev.approx_tokens ?? m.tokens,
+                              cached: false,
+                              visionFallbackOcr: Boolean(ev.vision_fallback_ocr ?? metaInfo.vision_fallback_ocr),
+                              visionNote: ev.vision_note ?? metaInfo.vision_note ?? null,
+                              citations: Array.isArray(ev.citations) ? ev.citations : metaInfo.citations || [],
+                            }
+                          : m
+                      ),
+                    }
+                  : t
+              )
+            );
+          }
         }
-        return t;
-      }));
+      }
     } catch (error: any) {
-      const errorMessage: Message = {
-        id: `err-${Date.now()}`,
-        role: 'agent',
-        content: `**Inference Advisory:** ${error.message || "Inference execution failed. Verify configured provider credentials or local runtime connection in Settings."}`,
-        isError: true,
-        model: activeModel,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      };
-      setThreads(prev => prev.map(t => {
-        if (t.id === targetConvId) {
-          return { ...t, messages: [...t.messages, errorMessage] };
-        }
-        return t;
-      }));
+      if (error?.name === 'AbortError') {
+        setThreads(prev =>
+          prev.map(t =>
+            t.id === targetConvId
+              ? {
+                  ...t,
+                  messages: t.messages.map(m =>
+                    m.id === streamMsgId
+                      ? { ...m, content: m.content ? `${m.content}\n\n*[Generation stopped]*` : '*[Generation stopped]*' }
+                      : m
+                  ),
+                }
+              : t
+          )
+        );
+      } else {
+        setThreads(prev =>
+          prev.map(t =>
+            t.id === targetConvId
+              ? {
+                  ...t,
+                  messages: t.messages.map(m =>
+                    m.id === streamMsgId
+                      ? {
+                          ...m,
+                          id: `err-${Date.now()}`,
+                          isError: true,
+                          content: `**Inference Advisory:** ${error.message || 'Inference execution failed. Verify configured provider credentials or local runtime connection in Settings.'}`,
+                        }
+                      : m
+                  ),
+                }
+              : t
+          )
+        );
+      }
     } finally {
       setIsTyping(false);
+      streamAbortRef.current = null;
     }
   };
 
   const handleRegenerate = async (messageIndex: number) => {
     if (isTyping) return;
+    const targetAgentMsg = messages[messageIndex];
     const previousUserMsg = messages.slice(0, messageIndex).reverse().find(m => m.role === 'user');
     if (previousUserMsg) {
-      handleSend(previousUserMsg.content);
+      const cleanPrompt = previousUserMsg.content.replace(/^\[Attached:[^\]]+\]\s*/i, '');
+      handleSend(cleanPrompt, targetAgentMsg?.role === 'agent' ? targetAgentMsg.id : undefined);
     }
   };
 
@@ -586,8 +922,8 @@ export default function AgentConsolePage() {
             <div className="p-4 border-b border-[var(--border-subtle)] space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center shadow-sm">
-                    <Compass size={16} />
+                  <div className="w-7 h-7 rounded-lg bg-zinc-950 text-white border border-zinc-800 flex items-center justify-center shadow-sm">
+                    <AgentixLogo size={16} variant="white" />
                   </div>
                   <span className="font-bold text-sm tracking-tight text-[var(--text-primary)]">Agentix</span>
                 </div>
@@ -927,8 +1263,8 @@ export default function AgentConsolePage() {
           {/* Empty State when thread has only default or zero messages */}
           {messages.length === 1 && messages[0].id.startsWith('init-') && (
             <div className="py-8 flex flex-col items-center text-center max-w-2xl mx-auto space-y-6">
-              <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 text-[var(--accent-primary)] flex items-center justify-center shadow-md">
-                <Compass size={24} />
+              <div className="w-12 h-12 rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] flex items-center justify-center shadow-md">
+                <AgentixLogo size={26} variant="monochrome" />
               </div>
               <div className="space-y-2">
                 <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-[var(--text-primary)]">
@@ -971,13 +1307,20 @@ export default function AgentConsolePage() {
                 key={msg.id}
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="flex flex-col items-end w-full"
+                className="flex flex-col items-end w-full gap-1.5"
               >
+                {msg.attachments && msg.attachments.length > 0 && (
+                  <div className="flex flex-wrap gap-2 justify-end max-w-[85%]">
+                    {msg.attachments.map((att, aIdx) => (
+                      <AuthenticatedAttachmentImage key={att.id || aIdx} att={att} />
+                    ))}
+                  </div>
+                )}
                 <div className="bg-[var(--accent-primary)] text-[var(--accent-foreground)] px-5 py-3.5 rounded-2xl rounded-tr-xs max-w-[85%] text-sm shadow-sm leading-relaxed font-normal whitespace-pre-wrap">
                   {msg.content}
                 </div>
                 {msg.timestamp && (
-                  <span className="text-[10px] text-[var(--text-secondary)] font-mono mt-1 mr-1">
+                  <span className="text-[10px] text-[var(--text-secondary)] font-mono mt-0.5 mr-1">
                     {msg.timestamp}
                   </span>
                 )}
@@ -990,8 +1333,8 @@ export default function AgentConsolePage() {
                 className="flex gap-3.5 w-full items-start group"
               >
                 {/* Agent Icon Badge */}
-                <div className="w-8 h-8 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] flex items-center justify-center flex-shrink-0 mt-1 shadow-xs text-[var(--accent-primary)]">
-                  <Compass size={17} />
+                <div className="w-8 h-8 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] flex items-center justify-center flex-shrink-0 mt-1 shadow-xs text-[var(--text-primary)]">
+                  <AgentixLogo size={18} variant="monochrome" />
                 </div>
 
                 <div className="flex-1 min-w-0 max-w-[92%] space-y-2">
@@ -1095,7 +1438,7 @@ export default function AgentConsolePage() {
                       </button>
 
                       <button
-                        onClick={() => setFeedbackGiven({ ...feedbackGiven, [msg.id]: 'up' })}
+                        onClick={() => handleFeedback(msg.id, 'up')}
                         className={`p-1 rounded-md hover:bg-[var(--surface-secondary)] transition-colors cursor-pointer ${feedbackGiven[msg.id] === 'up' ? 'text-emerald-500' : 'text-[var(--text-secondary)]'}`}
                         title="Helpful"
                         aria-label="Helpful"
@@ -1104,7 +1447,7 @@ export default function AgentConsolePage() {
                       </button>
 
                       <button
-                        onClick={() => setFeedbackGiven({ ...feedbackGiven, [msg.id]: 'down' })}
+                        onClick={() => handleFeedback(msg.id, 'down')}
                         className={`p-1 rounded-md hover:bg-[var(--surface-secondary)] transition-colors cursor-pointer ${feedbackGiven[msg.id] === 'down' ? 'text-red-500' : 'text-[var(--text-secondary)]'}`}
                         title="Unhelpful"
                         aria-label="Unhelpful"
@@ -1113,6 +1456,26 @@ export default function AgentConsolePage() {
                       </button>
                     </div>
                   </div>
+                  {msg.visionNote && (
+                    <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                      <Eye size={12} />
+                      <span>{msg.visionNote}</span>
+                    </div>
+                  )}
+                  {msg.citations && msg.citations.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {msg.citations.map((c, cIdx) => (
+                        <span
+                          key={`${c.document_id}-${c.page}-${cIdx}`}
+                          title={c.snippet || ''}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]"
+                        >
+                          <FileText size={10} />
+                          <span>{c.filename} &bull; p.{c.page}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </motion.div>
             )
@@ -1142,24 +1505,86 @@ export default function AgentConsolePage() {
         <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-[var(--background)] via-[var(--background)]/95 to-transparent pt-8 pb-5 px-4 sm:px-6 z-20 backdrop-blur-md">
           <div className="max-w-4xl mx-auto flex flex-col gap-2.5">
             
-            {/* Attachment preview if file selected */}
-            {attachedFile && (
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] w-fit shadow-xs">
-                <Paperclip size={13} className="text-[var(--accent-primary)]" />
-                <span className="font-mono">{attachedFile.name}</span>
-                <span className="text-[10px] text-[var(--text-secondary)] font-mono">({Math.round(attachedFile.size / 1024)} KB)</span>
-                <button onClick={() => setAttachedFile(null)} className="ml-1 text-[var(--text-secondary)] hover:text-red-500 cursor-pointer">
-                  <X size={13} />
-                </button>
+            {/* Attachment preview strip: multi-image thumbnails + non-image files */}
+            {(attachedImages.length > 0 || attachedFile) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {attachedImages.map((img) => (
+                  <div
+                    key={img.localId}
+                    className="relative group flex items-center gap-2 p-1.5 pr-2.5 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] shadow-xs"
+                  >
+                    <img
+                      src={img.previewUrl}
+                      alt={img.filename}
+                      className="w-10 h-10 rounded-lg object-cover border border-black/10"
+                    />
+                    <div className="text-[11px] max-w-[140px]">
+                      <div className="font-mono truncate text-[var(--text-primary)]">{img.filename}</div>
+                      <div className="text-[10px] font-mono text-[var(--text-secondary)]">
+                        {img.uploading
+                          ? 'Uploading...'
+                          : img.error
+                          ? 'Failed'
+                          : activeModelMeta?.supportsVision
+                          ? 'Vision Direct'
+                          : 'OCR Fallback'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        URL.revokeObjectURL(img.previewUrl);
+                        setAttachedImages((prev) => prev.filter((x) => x.localId !== img.localId));
+                      }}
+                      className="p-0.5 rounded-full text-[var(--text-secondary)] hover:text-red-500 cursor-pointer"
+                      aria-label={`Remove ${img.filename}`}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+                {attachedFile && (
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] w-fit shadow-xs">
+                    <Paperclip size={13} className="text-[var(--accent-primary)]" />
+                    <span className="font-mono">{attachedFile.name}</span>
+                    <span className="text-[10px] text-[var(--text-secondary)] font-mono">({Math.round(attachedFile.size / 1024)} KB)</span>
+                    <button onClick={() => setAttachedFile(null)} className="ml-1 text-[var(--text-secondary)] hover:text-red-500 cursor-pointer">
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
             {/* Main Composer Box */}
-            <div className="relative bg-[var(--surface-primary)] rounded-2xl border border-[var(--border-subtle)] shadow-xl focus-within:border-[var(--accent-primary)] focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/20 transition-all flex flex-col overflow-hidden">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingOver(true);
+              }}
+              onDragLeave={() => setIsDraggingOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingOver(false);
+                if (e.dataTransfer.files?.length) {
+                  handleAttachFiles(e.dataTransfer.files);
+                }
+              }}
+              className={`relative bg-[var(--surface-primary)] rounded-2xl border shadow-xl focus-within:border-[var(--accent-primary)] focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/20 transition-all flex flex-col overflow-hidden ${
+                isDraggingOver ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/30' : 'border-[var(--border-subtle)]'
+              }`}
+            >
               <textarea
                 ref={textareaRef}
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
+                onPaste={(e) => {
+                  const files = Array.from(e.clipboardData?.files || []);
+                  if (files.some((f) => f.type.startsWith('image/'))) {
+                    e.preventDefault();
+                    handleAttachFiles(files);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -1167,32 +1592,74 @@ export default function AgentConsolePage() {
                   }
                 }}
                 className="w-full bg-transparent border-none focus:outline-none focus:ring-0 resize-none py-3.5 px-4 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] min-h-[56px] max-h-40 leading-relaxed font-sans"
-                placeholder={selectedDataset ? `Query '${selectedDataset}' or request code...` : "Message Agentix... (Shift+Enter for newline)"}
+                placeholder={selectedDataset ? `Query '${selectedDataset}', attach images/docs, or ask anything...` : "Message Agentix... (Drop/paste PNG, JPG, WebP, PDF or Shift+Enter for newline)"}
                 rows={1}
               />
 
-              {/* Composer Toolbar: File attachment, Deep Thinking pill, Character count, Send button */}
-              <div className="px-3 py-2 bg-[var(--surface-secondary)]/40 border-t border-[var(--border-subtle)]/50 flex items-center justify-between">
+              {/* Composer Toolbar: Multi-modal attachment, Document Grounding, Deep Thinking, Stop/Send */}
+              <div className="px-3 py-2 bg-[var(--surface-secondary)]/40 border-t border-[var(--border-subtle)]/50 flex flex-wrap items-center justify-between gap-2">
                 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <input
                     type="file"
+                    multiple
                     ref={fileInputRef}
                     onChange={(e) => {
-                      if (e.target.files?.[0]) setAttachedFile(e.target.files[0]);
+                      if (e.target.files?.length) handleAttachFiles(e.target.files);
+                      e.target.value = '';
                     }}
                     className="hidden"
-                    accept=".csv,.tsv,.json,.parquet,.txt"
+                    accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.pptx,.xlsx,.txt,.csv,.tsv,.json,.parquet"
                   />
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] transition-colors cursor-pointer"
-                    title="Attach dataset (.csv, .json, .parquet)"
-                    aria-label="Attach dataset"
+                    title="Attach images (PNG, JPG, WebP) or documents (PDF, DOCX, PPTX, XLSX, CSV)"
+                    aria-label="Attach image or document"
                   >
                     <Paperclip size={15} />
                   </button>
+
+                  {availableDocs.length > 0 && (
+                    <select
+                      aria-label="Ground chat on indexed document"
+                      value=""
+                      onChange={(e) => {
+                        const docId = e.target.value;
+                        if (docId) {
+                          setSelectedDocIds((prev) =>
+                            prev.includes(docId) ? prev.filter((x) => x !== docId) : [...prev, docId]
+                          );
+                        }
+                      }}
+                      className="max-w-[180px] bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-[11px] font-mono text-[var(--text-primary)]"
+                    >
+                      <option value="">
+                        {selectedDocIds.length > 0
+                          ? `Docs Linked (${selectedDocIds.length})`
+                          : '@ Cite Document'}
+                      </option>
+                      {availableDocs.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {selectedDocIds.includes(d.id) ? `✓ ${d.filename}` : d.filename}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {activeModelMeta && (
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono flex items-center gap-1 border ${
+                        activeModelMeta.supportsVision
+                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                          : 'bg-[var(--surface-primary)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      <Eye size={10} />
+                      <span>{activeModelMeta.supportsVision ? 'Vision Ready' : 'Text (OCR Fallback)'}</span>
+                    </span>
+                  )}
 
                   <button
                     type="button"
@@ -1215,18 +1682,30 @@ export default function AgentConsolePage() {
                     </span>
                   )}
 
-                  <button
-                    disabled={!inputValue.trim() || isTyping}
-                    onClick={() => handleSend()}
-                    className={`p-2 rounded-xl flex items-center justify-center transition-all ${
-                      inputValue.trim() && !isTyping
-                        ? 'teal-button-primary shadow-sm cursor-pointer'
-                        : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] opacity-40 cursor-not-allowed'
-                    }`}
-                    aria-label="Send message"
-                  >
-                    {isTyping ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
-                  </button>
+                  {isTyping ? (
+                    <button
+                      type="button"
+                      onClick={handleStopStreaming}
+                      className="px-2.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm cursor-pointer"
+                      aria-label="Stop generation"
+                    >
+                      <Square size={12} fill="currentColor" />
+                      <span>Stop</span>
+                    </button>
+                  ) : (
+                    <button
+                      disabled={!inputValue.trim() && attachedImages.length === 0}
+                      onClick={() => handleSend()}
+                      className={`p-2 rounded-xl flex items-center justify-center transition-all ${
+                        inputValue.trim() || attachedImages.length > 0
+                          ? 'teal-button-primary shadow-sm cursor-pointer'
+                          : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] opacity-40 cursor-not-allowed'
+                      }`}
+                      aria-label="Send message"
+                    >
+                      <Send size={15} />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
