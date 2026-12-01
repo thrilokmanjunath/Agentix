@@ -1,13 +1,17 @@
-from typing import Any, Optional, Dict
-from .base import ProcessingEngine, PandasEngine, ChunkedPandasEngine, DaskEngine
+from typing import TYPE_CHECKING, Any, Optional, Dict
 from ..hardware import HardwareDetector, ModelRegistry
 import logging
+
+if TYPE_CHECKING:
+    from .base import ProcessingEngine
 
 logger = logging.getLogger("agentix_v2")
 
 class ExecutionEngine:
     @staticmethod
-    def get_optimal_engine(dataset_size_mb: float = 0.0, config_engine: Optional[str] = None) -> ProcessingEngine:
+    def get_optimal_engine(dataset_size_mb: float = 0.0, config_engine: Optional[str] = None) -> "ProcessingEngine":
+        from .base import PandasEngine, ChunkedPandasEngine, DaskEngine
+
         if config_engine == "pandas":
             return PandasEngine()
         elif config_engine == "chunked":
@@ -52,6 +56,10 @@ class ExecutionEngine:
             "gemini": (settings.GEMINI_API_KEY, settings.GEMINI_MODEL),
             "openai": (settings.OPENAI_API_KEY, settings.OPENAI_MODEL),
             "anthropic": (settings.ANTHROPIC_API_KEY, settings.ANTHROPIC_MODEL),
+            "openai_compatible": (
+                getattr(settings, "OPENAI_COMPATIBLE_API_KEY", None),
+                getattr(settings, "OPENAI_COMPATIBLE_MODEL", None) or "default",
+            ),
         }
 
         # 1. Explicit request override (e.g. from Agent Console model dropdown)

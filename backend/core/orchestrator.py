@@ -2,19 +2,16 @@ import logging
 import json
 import os
 import traceback
-from typing import Dict, Any, List, Type
+from typing import TYPE_CHECKING, Dict, Any, List, Type
 from sqlalchemy.orm import Session
 from core.repositories.database import SessionLocal
 from core.models.models import WorkflowRun, PipelineStage, Dataset
-from core.agents.base import BaseAgent
-from core.agents.pipeline_agents import (
-    UploadAgent, ParserAgent, CleaningAgent, EDAAgent, FeatureEngineeringAgent,
-    TrainingAgent, EvaluationAgent, ReportAgent
-)
-from core.agents.profiling_agent import ProfilingAgent
-from core.engines.base import ProcessingEngine
 from core.engines.execution import ExecutionEngine
 from core.exceptions import PipelineException
+
+if TYPE_CHECKING:
+    from core.agents.base import BaseAgent
+    from core.engines.base import ProcessingEngine
 
 logger = logging.getLogger("agentix_v2")
 
@@ -49,17 +46,24 @@ class PipelineOrchestrator:
         "ReportAgent"
     ]
 
-    AGENT_REGISTRY = {
-        "UploadAgent": UploadAgent,
-        "ParserAgent": ParserAgent,
-        "ProfilingAgent": ProfilingAgent,
-        "CleaningAgent": CleaningAgent,
-        "EDAAgent": EDAAgent,
-        "FeatureEngineeringAgent": FeatureEngineeringAgent,
-        "TrainingAgent": TrainingAgent,
-        "EvaluationAgent": EvaluationAgent,
-        "ReportAgent": ReportAgent
-    }
+    @classmethod
+    def get_agent_registry(cls) -> Dict[str, Any]:
+        from core.agents.pipeline_agents import (
+            UploadAgent, ParserAgent, CleaningAgent, EDAAgent, FeatureEngineeringAgent,
+            TrainingAgent, EvaluationAgent, ReportAgent
+        )
+        from core.agents.profiling_agent import ProfilingAgent
+        return {
+            "UploadAgent": UploadAgent,
+            "ParserAgent": ParserAgent,
+            "ProfilingAgent": ProfilingAgent,
+            "CleaningAgent": CleaningAgent,
+            "EDAAgent": EDAAgent,
+            "FeatureEngineeringAgent": FeatureEngineeringAgent,
+            "TrainingAgent": TrainingAgent,
+            "EvaluationAgent": EvaluationAgent,
+            "ReportAgent": ReportAgent,
+        }
 
     def __init__(self, db: Session = None):
         self.db = db or SessionLocal()
@@ -98,7 +102,7 @@ class PipelineOrchestrator:
         self.db.commit()
         return run.id
 
-    def execute_stage(self, run_id: str, agent: BaseAgent, input_data: Any, engine: ProcessingEngine) -> Dict[str, Any]:
+    def execute_stage(self, run_id: str, agent: "BaseAgent", input_data: Any, engine: "ProcessingEngine") -> Dict[str, Any]:
         """Executes a single pipeline stage with full state tracking."""
         stage = self.db.query(PipelineStage).filter_by(
             run_id=run_id, 
@@ -164,7 +168,7 @@ class PipelineOrchestrator:
                 self.db.commit()
             raise PipelineException(**error_payload)
 
-    def resume_pipeline(self, run_id: str, agent_registry: Dict[str, Type[BaseAgent]], global_input: Any):
+    def resume_pipeline(self, run_id: str, agent_registry: Dict[str, Type["BaseAgent"]], global_input: Any):
         """
         Resumes a pipeline from the last failed or pending stage.
         """
@@ -223,4 +227,4 @@ class PipelineOrchestrator:
         Executes the entire pipeline synchronously (meant to be run by ExecutionDispatcher).
         """
         logger.info(f"Starting full pipeline execution for Run ID: {run_id}")
-        return self.resume_pipeline(run_id, self.AGENT_REGISTRY, global_input)
+        return self.resume_pipeline(run_id, self.get_agent_registry(), global_input)

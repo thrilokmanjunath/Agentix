@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     JWT_SECRET: Optional[str] = None
 
     # AI & Inference Layer Configuration
-    AI_PROVIDER: str = "ollama"  # "ollama", "lm_studio", "openai", "gemini", "anthropic"
+    AI_PROVIDER: str = "ollama"  # "ollama", "lm_studio", "openai", "gemini", "anthropic", "openai_compatible"
     AI_INFERENCE_MODE: str = "local"  # "local", "cloud", "auto"
     AI_ALLOW_CLOUD_FALLBACK: bool = False
     AI_REQUEST_TIMEOUT: int = 120
@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     LM_STUDIO_BASE_URL: str = "http://127.0.0.1:1234/v1"
     LM_STUDIO_MODEL: Optional[str] = None
 
-    # Optional Cloud API Integrations (Server-side only)
+    # Optional Cloud API Integrations (Keys stored in OS Keychain at runtime)
     OPENAI_API_KEY: Optional[str] = None
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     OPENAI_MODEL: str = "gpt-4o-mini"
@@ -31,7 +31,11 @@ class Settings(BaseSettings):
     ANTHROPIC_MODEL: str = "claude-3-5-sonnet-20241022"
 
     GEMINI_API_KEY: Optional[str] = None
-    GEMINI_MODEL: str = "gemini-3.5-flash"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+
+    OPENAI_COMPATIBLE_API_KEY: Optional[str] = None
+    OPENAI_COMPATIBLE_BASE_URL: Optional[str] = None
+    OPENAI_COMPATIBLE_MODEL: Optional[str] = None
 
     model_config = SettingsConfigDict(
         env_file=".env",

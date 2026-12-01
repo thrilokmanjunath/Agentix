@@ -12,49 +12,71 @@ logger = logging.getLogger("agentix_v2")
 
 CLOUD_DEFAULT_CATALOG: Dict[str, List[str]] = {
     "gemini": [
-        "gemini-3.5-flash",
-        "gemini-3-flash-preview",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
-        "gemini-3.6-flash",
-        "gemini-flash-latest",
-        "gemini-pro-latest",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-1.5-pro",
     ],
     "openai": [
         "gpt-4o",
         "gpt-4o-mini",
+        "gpt-4.1",
         "o3-mini",
-        "gpt-4-turbo",
+        "o4-mini",
     ],
     "anthropic": [
+        "claude-sonnet-4-20250514",
         "claude-3-7-sonnet-20250219",
         "claude-3-5-sonnet-20241022",
         "claude-3-5-haiku-20241022",
     ],
+    "openai_compatible": [],
 }
 
 _GEMINI_PREFERRED_ORDER = [
-    "gemini-3.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-3.8-flash",
-    "gemini-3.7-flash",
-    "gemini-3.6-flash",
-    "gemini-flash-latest",
-    "gemini-pro-latest",
-    "gemini-3.1-pro-preview",
-    "gemini-3.1-flash-lite",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-1.5-pro",
+    "gemini-1.5-flash",
 ]
 
 CLOUD_PROVIDER_META: Dict[str, Dict[str, str]] = {
     "gemini": {"name": "Google Gemini", "default_model_attr": "GEMINI_MODEL", "key_attr": "GEMINI_API_KEY"},
     "openai": {"name": "OpenAI Platform", "default_model_attr": "OPENAI_MODEL", "key_attr": "OPENAI_API_KEY"},
     "anthropic": {"name": "Anthropic Claude", "default_model_attr": "ANTHROPIC_MODEL", "key_attr": "ANTHROPIC_API_KEY"},
+    "openai_compatible": {
+        "name": "Custom OpenAI-Compatible",
+        "default_model_attr": "OPENAI_COMPATIBLE_MODEL",
+        "key_attr": "OPENAI_COMPATIBLE_API_KEY",
+    },
 }
 
-# Short-lived in-memory cache so UI polling does not spam provider model APIs
+_VISION_NAME_HINTS = (
+    "vision",
+    "-vl",
+    "vl-",
+    "llava",
+    "bakllava",
+    "moondream",
+    "minicpm-v",
+    "qwen2.5vl",
+    "qwen2-vl",
+    "qwen3-vl",
+    "pixtral",
+    "internvl",
+    "gemma3",
+    "llama3.2-vision",
+    "llama-3.2-vision",
+)
+
+# Short-lived in-memory caches so polling does not spam local or cloud endpoints
 _CLOUD_MODEL_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+_OLLAMA_SHOW_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 60.0
+_SHOW_CACHE_TTL_SEC = 30.0
 
 
 def _mask_key(secret: Optional[str]) -> str:
@@ -66,38 +88,135 @@ def _mask_key(secret: Optional[str]) -> str:
     return f"{s[:6]}...{s[-4:]}"
 
 
+def _infer_vision_hint(model_name: str) -> bool:
+    low = (model_name or "").lower()
+    return any(tok in low for tok in _VISION_NAME_HINTS)
+
+
 class ModelRegistry:
+    @classmethod
+    def inspect_ollama_model(cls, model_name: str, base_url: Optional[str] = None) -> Dict[str, Any]:
+        """Inspect Ollama model capabilities (vision vs text-only, context window) via POST /api/show."""
+        url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+        cache_key = f"{url}::{model_name}"
+        now = time.time()
+        if cache_key in _OLLAMA_SHOW_CACHE:
+            ts, cached = _OLLAMA_SHOW_CACHE[cache_key]
+            if (now - ts) < _SHOW_CACHE_TTL_SEC:
+                return cached
+
+        info: Dict[str, Any] = {
+            "name": model_name,
+            "supports_vision": _infer_vision_hint(model_name),
+            "capabilities": [],
+            "family": "unknown",
+            "parameter_size": "Unknown",
+            "quantization": "Unknown",
+            "context_length": None,
+            "live_inspected": False,
+        }
+        try:
+            resp = requests.post(
+                f"{url}/api/show",
+                json={"model": model_name},
+                timeout=1.0,
+            )
+            if resp.status_code == 200:
+                payload = resp.json() if resp.content else {}
+                details = payload.get("details") or {}
+                caps = payload.get("capabilities") or []
+                model_info = payload.get("model_info") or {}
+
+                # Check explicit Ollama >= 0.6 capabilities list first, then projector/mmproj metadata
+                has_vision_cap = any(str(c).lower() == "vision" for c in caps)
+                has_projector = any(
+                    "vision" in str(k).lower() or "mmproj" in str(k).lower() or "projector" in str(k).lower()
+                    for k in model_info.keys()
+                )
+                supports_vision = bool(has_vision_cap or has_projector or ("vision" in " ".join(details.get("families") or []).lower()))
+
+                context_length = None
+                for k, v in model_info.items():
+                    if str(k).endswith("context_length") and isinstance(v, (int, float)):
+                        context_length = int(v)
+                        break
+
+                info.update({
+                    "supports_vision": supports_vision,
+                    "capabilities": list(caps),
+                    "family": details.get("family") or info["family"],
+                    "parameter_size": details.get("parameter_size") or info["parameter_size"],
+                    "quantization": details.get("quantization_level") or info["quantization"],
+                    "context_length": context_length,
+                    "live_inspected": True,
+                })
+        except Exception as e:
+            logger.debug(f"Ollama /api/show skipped for {model_name}: {e}")
+
+        _OLLAMA_SHOW_CACHE[cache_key] = (now, info)
+        return info
+
+    @staticmethod
+    def get_running_ollama_models(base_url: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Query currently loaded Ollama models in VRAM/RAM via GET /api/ps."""
+        url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+        running: List[Dict[str, Any]] = []
+        try:
+            resp = requests.get(f"{url}/api/ps", timeout=0.6)
+            if resp.status_code == 200:
+                for item in resp.json().get("models", []):
+                    vram_bytes = int(item.get("size_vram") or 0)
+                    running.append({
+                        "name": item.get("name"),
+                        "model": item.get("model"),
+                        "size_vram_mb": round(vram_bytes / (1024 * 1024), 1),
+                        "expires_at": item.get("expires_at"),
+                    })
+        except Exception:
+            pass
+        return running
+
     @staticmethod
     def get_ollama_models() -> List[Dict[str, Any]]:
         """Query live local Ollama daemon for installed models using fast loopback REST."""
         models: List[Dict[str, Any]] = []
         base_url = settings.OLLAMA_BASE_URL.rstrip('/')
 
+        running_names = set()
         try:
-            resp = requests.get(f"{base_url}/api/tags", timeout=0.5)
+            running_names = {m.get("name") for m in ModelRegistry.get_running_ollama_models(base_url) if m.get("name")}
+        except Exception:
+            running_names = set()
+
+        try:
+            resp = requests.get(f"{base_url}/api/tags", timeout=0.6)
             if resp.status_code == 200:
                 data = resp.json()
                 for item in data.get("models", []):
+                    name = item.get("name")
                     size_bytes = item.get("size", 0)
                     size_mb = round(size_bytes / (1024 * 1024), 1)
                     size_str = f"{round(size_mb / 1024, 2)} GB" if size_mb >= 1024 else f"{size_mb} MB"
                     details = item.get("details", {})
+                    inspected = ModelRegistry.inspect_ollama_model(name, base_url=base_url) if name else {}
                     models.append({
-                        "name": item.get("name"),
+                        "name": name,
                         "id": item.get("digest", "")[:12],
                         "size": size_str,
                         "size_bytes": size_bytes,
-                        "parameter_size": details.get("parameter_size", "Unknown"),
-                        "quantization": details.get("quantization_level", "Unknown"),
-                        "family": details.get("family", "Unknown"),
+                        "parameter_size": details.get("parameter_size") or inspected.get("parameter_size", "Unknown"),
+                        "quantization": details.get("quantization_level") or inspected.get("quantization", "Unknown"),
+                        "family": details.get("family") or inspected.get("family", "Unknown"),
                         "modified": item.get("modified_at", "Unknown"),
                         "provider": "ollama",
                         "is_local": True,
                         "daemon_running": True,
+                        "supports_vision": bool(inspected.get("supports_vision", _infer_vision_hint(name or ""))),
+                        "loaded_in_vram": name in running_names,
+                        "capabilities": inspected.get("capabilities", []),
                     })
                 return models
         except requests.ConnectionError:
-            # Daemon is offline; no need to spawn CLI which would fail with connection refused
             return []
         except Exception as e:
             logger.debug(f"Ollama REST API query failed: {e}")
@@ -117,6 +236,8 @@ class ModelRegistry:
                             "provider": "ollama",
                             "is_local": True,
                             "daemon_running": True,
+                            "supports_vision": _infer_vision_hint(parts[0]),
+                            "loaded_in_vram": parts[0] in running_names,
                         })
         except Exception:
             pass
@@ -178,6 +299,7 @@ class ModelRegistry:
                             "provider": "ollama",
                             "is_local": True,
                             "daemon_running": False,
+                            "supports_vision": _infer_vision_hint(full_name),
                         }
             except Exception as e:
                 logger.debug(f"Manifest scan failed for {root}: {e}")
@@ -194,13 +316,15 @@ class ModelRegistry:
             if resp.status_code == 200:
                 data = resp.json()
                 for item in data.get("data", []):
+                    name = item.get("id")
                     models.append({
-                        "name": item.get("id"),
-                        "id": item.get("id"),
+                        "name": name,
+                        "id": name,
                         "size": "Local Loaded",
                         "provider": "lm_studio",
                         "is_local": True,
                         "daemon_running": True,
+                        "supports_vision": _infer_vision_hint(name or ""),
                     })
         except Exception:
             pass
@@ -212,15 +336,15 @@ class ModelRegistry:
         provider: str,
         api_key: Optional[str] = None,
         force_refresh: bool = False,
+        base_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Discover available chat/reasoning models for a cloud API provider.
-        Queries the live provider API when a key is present, caching briefly and
-        gracefully falling back to the curated official catalog if offline.
+        Propagates explicit authentication errors (HTTP 401/403) honestly.
         """
         prov = provider.lower()
         if prov not in CLOUD_PROVIDER_META:
-            return {"provider": prov, "models": [], "live": False, "configured": False}
+            return {"provider": prov, "models": [], "live": False, "configured": False, "valid": False}
 
         meta = CLOUD_PROVIDER_META[prov]
         configured_key = getattr(settings, meta["key_attr"], None)
@@ -233,6 +357,8 @@ class ModelRegistry:
                 "models": fallback_models,
                 "live": False,
                 "configured": False,
+                "valid": False,
+                "auth_error": False,
             }
 
         key_hash = hashlib.sha256(key_to_use.encode("utf-8")).hexdigest()[:12]
@@ -245,6 +371,8 @@ class ModelRegistry:
 
         live_models: List[str] = []
         live_ok = False
+        auth_error = False
+        error_msg: Optional[str] = None
 
         try:
             if prov == "gemini":
@@ -283,33 +411,56 @@ class ModelRegistry:
                         if name and name not in discovered_set:
                             discovered_set.append(name)
 
-                    # Prioritize current verified Gemini generations above deprecated 2.5 entries
                     prioritized = [m for m in _GEMINI_PREFERRED_ORDER if m in discovered_set]
-                    remaining = [
-                        m for m in discovered_set
-                        if m not in prioritized and not m.startswith("gemini-2.5-")
-                    ]
-                    legacy = [m for m in discovered_set if m.startswith("gemini-2.5-")]
-                    live_models = prioritized + remaining + legacy
+                    remaining = [m for m in discovered_set if m not in prioritized]
+                    live_models = prioritized + remaining
                     live_ok = len(live_models) > 0
-            elif prov == "openai":
-                base_url = settings.OPENAI_BASE_URL.rstrip("/")
+                elif resp.status_code in (400, 401, 403):
+                    auth_error = True
+                    error_msg = f"Authentication rejected by Google Gemini (HTTP {resp.status_code})."
+                else:
+                    error_msg = f"Gemini HTTP {resp.status_code}"
+            elif prov in ("openai", "openai_compatible"):
+                resolved_base = (
+                    (base_url or getattr(settings, "OPENAI_COMPATIBLE_BASE_URL", None) or settings.OPENAI_BASE_URL)
+                    if prov == "openai_compatible"
+                    else settings.OPENAI_BASE_URL
+                )
+                if not resolved_base:
+                    return {
+                        "provider": prov,
+                        "models": [],
+                        "live": False,
+                        "configured": False,
+                        "valid": False,
+                        "auth_error": False,
+                        "error": "Base URL is required for custom OpenAI-compatible provider.",
+                    }
+                resolved_base = resolved_base.rstrip("/")
                 resp = requests.get(
-                    f"{base_url}/models",
+                    f"{resolved_base}/models",
                     headers={"Authorization": f"Bearer {key_to_use}"},
                     timeout=3.0,
                 )
                 if resp.status_code == 200:
                     raw = resp.json().get("data", [])
-                    prefixes = ("gpt-4", "gpt-5", "o1", "o3", "o4", "chatgpt-")
-                    filtered = [
-                        str(item.get("id", ""))
-                        for item in raw
-                        if str(item.get("id", "")).startswith(prefixes)
-                        and not any(skip in str(item.get("id", "")).lower() for skip in ("realtime", "audio", "transcribe", "tts", "image", "search"))
-                    ]
-                    live_models = sorted(set(filtered), reverse=True)
+                    if prov == "openai":
+                        prefixes = ("gpt-4", "gpt-5", "o1", "o3", "o4", "chatgpt-")
+                        filtered = [
+                            str(item.get("id", ""))
+                            for item in raw
+                            if str(item.get("id", "")).startswith(prefixes)
+                            and not any(skip in str(item.get("id", "")).lower() for skip in ("realtime", "audio", "transcribe", "tts", "image", "search"))
+                        ]
+                        live_models = sorted(set(filtered), reverse=True)
+                    else:
+                        live_models = [str(item.get("id", "")) for item in raw if item.get("id")]
                     live_ok = len(live_models) > 0
+                elif resp.status_code in (401, 403):
+                    auth_error = True
+                    error_msg = f"Authentication rejected by {prov} (HTTP {resp.status_code})."
+                else:
+                    error_msg = f"{prov} HTTP {resp.status_code}"
             elif prov == "anthropic":
                 resp = requests.get(
                     "https://api.anthropic.com/v1/models",
@@ -320,17 +471,30 @@ class ModelRegistry:
                     raw = resp.json().get("data", [])
                     live_models = [str(item.get("id", "")) for item in raw if item.get("id")]
                     live_ok = len(live_models) > 0
+                elif resp.status_code in (401, 403):
+                    auth_error = True
+                    error_msg = f"Authentication rejected by Anthropic (HTTP {resp.status_code})."
+                else:
+                    error_msg = f"Anthropic HTTP {resp.status_code}"
         except Exception as e:
-            logger.debug(f"Live model discovery skipped/failed for {prov}: {e}")
+            error_msg = f"Connection check skipped/failed for {prov}: {e}"
+            logger.debug(error_msg)
 
         models = live_models if live_ok else fallback_models
+        if prov == "openai_compatible" and not models and getattr(settings, "OPENAI_COMPATIBLE_MODEL", None):
+            models = [settings.OPENAI_COMPATIBLE_MODEL]  # type: ignore[list-item]
+
         result = {
             "provider": prov,
             "models": models,
             "live": live_ok,
             "configured": True,
+            "valid": live_ok and not auth_error,
+            "auth_error": auth_error,
+            "error": error_msg,
         }
-        _CLOUD_MODEL_CACHE[cache_key] = (now, result)
+        if not auth_error:
+            _CLOUD_MODEL_CACHE[cache_key] = (now, result)
         return result
 
     @classmethod
@@ -386,10 +550,11 @@ class ModelRegistry:
                 "is_local": True,
                 "available": True,
                 "daemon_running": True,
+                "supports_vision": bool(lm.get("supports_vision", False)),
+                "loaded_in_vram": bool(lm.get("loaded_in_vram", False)),
                 "size": lm.get("size"),
             })
 
-        # Also include downloaded local Ollama models from disk when daemon is stopped
         for dm in installed_manifests:
             if dm["name"] not in live_names:
                 unified_models.append({
@@ -399,12 +564,14 @@ class ModelRegistry:
                     "is_local": True,
                     "available": False,
                     "daemon_running": False,
+                    "supports_vision": bool(dm.get("supports_vision", False)),
                     "size": dm.get("size"),
                 })
 
         for prov_id, meta in CLOUD_PROVIDER_META.items():
             raw_key = getattr(settings, meta["key_attr"], None)
-            default_model = getattr(settings, meta["default_model_attr"], CLOUD_DEFAULT_CATALOG[prov_id][0])
+            default_fallback = CLOUD_DEFAULT_CATALOG[prov_id][0] if CLOUD_DEFAULT_CATALOG[prov_id] else None
+            default_model = getattr(settings, meta["default_model_attr"], None) or default_fallback
             discovered = cls.discover_cloud_models(prov_id)
             models_list = discovered.get("models", list(CLOUD_DEFAULT_CATALOG[prov_id]))
             if default_model and default_model not in models_list and raw_key:
@@ -420,6 +587,8 @@ class ModelRegistry:
                     "is_configured": True,
                     "key_masked": _mask_key(raw_key),
                     "live_discovered": discovered.get("live", False),
+                    "auth_error": discovered.get("auth_error", False),
+                    "error": discovered.get("error"),
                     "available_models": models_list,
                 })
                 for model_id in models_list:
@@ -429,6 +598,7 @@ class ModelRegistry:
                         "provider_name": meta["name"],
                         "is_local": False,
                         "available": True,
+                        "supports_vision": prov_id in ("gemini", "openai", "anthropic"),
                     })
 
         active_provider = settings.AI_PROVIDER.lower()
@@ -443,6 +613,8 @@ class ModelRegistry:
             active_model = settings.OPENAI_MODEL
         elif active_provider == "anthropic":
             active_model = settings.ANTHROPIC_MODEL
+        elif active_provider == "openai_compatible":
+            active_model = getattr(settings, "OPENAI_COMPATIBLE_MODEL", None)
 
         return {
             "active_provider": active_provider,
@@ -460,5 +632,6 @@ class ModelRegistry:
             "gemini_available": bool(settings.GEMINI_API_KEY),
             "openai_available": bool(settings.OPENAI_API_KEY),
             "anthropic_available": bool(settings.ANTHROPIC_API_KEY),
+            "openai_compatible_available": bool(getattr(settings, "OPENAI_COMPATIBLE_API_KEY", None)),
             "memory_guidance": cls.get_memory_recommendation(),
         }

@@ -35,23 +35,89 @@ class HardwareDetector:
     @staticmethod
     def get_gpu_info() -> Dict[str, Any]:
         # Try using nvidia-smi if available
-        gpu_info = {"available": False, "vendor": None, "model": None, "vram_total_mb": 0, "cuda_available": False}
+        gpu_info = {
+            "available": False,
+            "vendor": None,
+            "model": None,
+            "vram_total_mb": 0,
+            "cuda_available": False,
+            "metal_available": False,
+        }
         if shutil.which("nvidia-smi"):
             try:
-                # Get GPU name
-                name_result = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, check=True)
-                # Get Memory
-                mem_result = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True, check=True)
-                
-                names = name_result.stdout.strip().split('\n')
-                mems = mem_result.stdout.strip().split('\n')
-                
-                if names and mems:
+                name_result = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=3,
+                )
+                mem_result = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=3,
+                )
+                names = name_result.stdout.strip().split("\n")
+                mems = mem_result.stdout.strip().split("\n")
+                if names and mems and names[0].strip():
                     gpu_info["available"] = True
                     gpu_info["vendor"] = "NVIDIA"
-                    gpu_info["model"] = names[0]
-                    gpu_info["vram_total_mb"] = int(mems[0])
+                    gpu_info["model"] = names[0].strip()
+                    try:
+                        gpu_info["vram_total_mb"] = int(mems[0].strip())
+                    except ValueError:
+                        gpu_info["vram_total_mb"] = 0
                     gpu_info["cuda_available"] = True
+                    return gpu_info
+            except Exception:
+                pass
+
+        # Apple Silicon Metal / Unified Memory GPU detection
+        if platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"):
+            chip_name = "Apple Silicon GPU"
+            try:
+                brand = subprocess.run(
+                    ["sysctl", "-n", "machdep.cpu.brand_string"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                if brand.returncode == 0 and brand.stdout.strip():
+                    chip_name = f"{brand.stdout.strip()} Integrated GPU (Metal)"
+            except Exception:
+                pass
+            vm_mb = int(psutil.virtual_memory().total / (1024 * 1024))
+            gpu_info["available"] = True
+            gpu_info["vendor"] = "Apple"
+            gpu_info["model"] = chip_name
+            gpu_info["vram_total_mb"] = vm_mb
+            gpu_info["metal_available"] = True
+            return gpu_info
+
+        # Windows DirectX/WMI fallback for AMD/Intel GPUs
+        if platform.system() == "Windows":
+            try:
+                ps_res = subprocess.run(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-Command",
+                        "Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                if ps_res.returncode == 0 and ps_res.stdout.strip():
+                    model_name = ps_res.stdout.strip()
+                    gpu_info["available"] = True
+                    gpu_info["vendor"] = (
+                        "AMD" if "AMD" in model_name.upper() or "RADEON" in model_name.upper()
+                        else ("Intel" if "INTEL" in model_name.upper() else "Windows GPU")
+                    )
+                    gpu_info["model"] = model_name
             except Exception:
                 pass
         return gpu_info
