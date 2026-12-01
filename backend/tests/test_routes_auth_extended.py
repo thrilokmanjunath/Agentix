@@ -22,10 +22,20 @@ def use_real_auth():
 
 @pytest.fixture
 def auth_user():
+    from core.models.models import TwoFactorRecoveryCode, UserSession, UserSettings
     db = SessionLocal()
     email = "auth-extended-test@agentix.com"
-    db.query(User).filter(User.email == email).delete()
-    db.commit()
+
+    def _cleanup_user():
+        existing_ids = [u.id for u in db.query(User).filter(User.email == email).all()]
+        if existing_ids:
+            db.query(TwoFactorRecoveryCode).filter(TwoFactorRecoveryCode.user_id.in_(existing_ids)).delete(synchronize_session=False)
+            db.query(UserSession).filter(UserSession.user_id.in_(existing_ids)).delete(synchronize_session=False)
+            db.query(UserSettings).filter(UserSettings.user_id.in_(existing_ids)).delete(synchronize_session=False)
+            db.query(User).filter(User.id.in_(existing_ids)).delete(synchronize_session=False)
+            db.commit()
+
+    _cleanup_user()
     user = User(
         email=email,
         hashed_password=get_password_hash("Password123!"),
@@ -37,8 +47,7 @@ def auth_user():
     db.refresh(user)
     token = create_access_token({"sub": user.id, "email": user.email, "role": user.role})
     yield user, token
-    db.query(User).filter(User.email == email).delete()
-    db.commit()
+    _cleanup_user()
     db.close()
 
 def test_google_verify_endpoint(auth_user, monkeypatch):

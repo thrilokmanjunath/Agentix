@@ -354,6 +354,13 @@ def delete_dataset_endpoint(dataset_name: str, current_user: User = Depends(get_
                     p.unlink()
                 except OSError:
                     pass
+        from core.models.models import DatasetVersion, PipelineStage, WorkflowRun
+
+        run_ids = [r.id for r in db.query(WorkflowRun).filter_by(dataset_id=ds.id).all()]
+        if run_ids:
+            db.query(PipelineStage).filter(PipelineStage.run_id.in_(run_ids)).delete(synchronize_session=False)
+            db.query(WorkflowRun).filter(WorkflowRun.id.in_(run_ids)).delete(synchronize_session=False)
+        db.query(DatasetVersion).filter_by(dataset_id=ds.id).delete(synchronize_session=False)
         db.delete(ds)
         db.commit()
         return {"status": "success", "deleted": dataset_name}

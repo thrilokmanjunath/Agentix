@@ -6,7 +6,28 @@ from core.models.models import User
 
 
 def mock_get_current_user():
-    return User(id="test-user-id", email="test@example.com", hashed_password="hashed_password", role="admin", is_active=True)
+    from core.repositories.database import SessionLocal, init_db
+    init_db()
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter_by(id="test-user-id").first()
+        if not user:
+            user = db.query(User).filter_by(email="test@example.com").first()
+        if not user:
+            user = User(
+                id="test-user-id",
+                email="test@example.com",
+                hashed_password="hashed_password",
+                role="admin",
+                is_active=True,
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        db.expunge(user)
+        return user
+    finally:
+        db.close()
 
 
 @pytest.fixture(autouse=True)

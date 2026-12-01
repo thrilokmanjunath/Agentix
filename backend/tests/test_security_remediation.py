@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 from fastapi import HTTPException
 from core.api.main import app
-from core.models.models import User, WorkflowRun, PipelineStage
+from core.models.models import Dataset, User, WorkflowRun, PipelineStage
 from core.repositories.database import SessionLocal
 from core.context import current_user_id
 from core.api.v1 import routes_platform, routes_jobs
@@ -120,17 +120,38 @@ async def test_jobs_idor_and_tenant_isolation():
             db.delete(existing)
             db.commit()
 
+        owner = db.query(User).filter_by(id="tenant_legitimate_user").first()
+        if not owner:
+            owner = User(id="tenant_legitimate_user", email="alice@example.com", hashed_password="x", role="user", is_active=True)
+            db.add(owner)
+            db.commit()
+            db.refresh(owner)
+
+        attacker = db.query(User).filter_by(id="tenant_attacker_user").first()
+        if not attacker:
+            attacker = User(id="tenant_attacker_user", email="attacker@example.com", hashed_password="x", role="user", is_active=True)
+            db.add(attacker)
+            db.commit()
+            db.refresh(attacker)
+
+        ds = db.query(Dataset).filter_by(id="test_dataset_1").first()
+        if not ds:
+            ds = Dataset(id="test_dataset_1", owner_id=owner.id, name="sec_test.csv", filepath="/tmp/sec_test.csv")
+            db.add(ds)
+            db.commit()
+
         run = WorkflowRun(
             id=test_run_id,
-            owner_id="tenant_legitimate_user",
+            owner_id=owner.id,
             dataset_id="test_dataset_1",
             status="completed",
         )
         db.add(run)
         db.commit()
-
-        attacker = User(id="tenant_attacker_user", email="attacker@example.com", hashed_password="x", role="user", is_active=True)
-        owner = User(id="tenant_legitimate_user", email="alice@example.com", hashed_password="x", role="user", is_active=True)
+        db.refresh(owner)
+        db.refresh(attacker)
+        db.expunge(owner)
+        db.expunge(attacker)
 
         # Simulate attacker Bob attempting to view tenant Alice's run
         with pytest.raises(HTTPException) as exc_info:
