@@ -10,11 +10,12 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Agentix — Universal AI & Data Science Platform",
-        "width": 1280,
-        "height": 850,
+        "title": "Agentix — AI & Document Intelligence Platform",
+        "width": 1340,
+        "height": 880,
         "minWidth": 960,
         "minHeight": 640,
         "resizable": true,
@@ -23,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https:;"
     }
   },
   "bundle": {
@@ -42,13 +43,16 @@
     "macOS": {
       "minimumSystemVersion": "11.0",
       "frameworks": [],
-      "entitlements": null,
+      "entitlements": "../../packaging/macos/entitlements.plist",
       "exceptionDomain": ""
     },
     "windows": {
       "certificateThumbprint": null,
       "digestAlgorithm": "sha256",
-      "timestampUrl": ""
+      "timestampUrl": "",
+      "wix": {
+        "language": "en-US"
+      }
     }
   }
 }

@@ -5,19 +5,20 @@ Agentix Desktop Sidecar Entrypoint
 Production-grade backend launcher for the Agentix Desktop application.
 Features:
   - Ephemeral or static port binding strictly on 127.0.0.1
-  - Per-session cryptographic token generation and validation
-  - Isolated OS user application data directory management
-  - Machine-readable startup handshake logging for Tauri IPC
-  - Graceful shutdown handling on SIGTERM, SIGINT, or HTTP POST
+  - Per-session cryptographic token validation across HTTP and WebSocket scopes
+  - Isolated OS user application data directory management via core.paths
+  - Clean SQLite WAL checkpoint & shutdown handling on SIGTERM, SIGINT, or HTTP POST
+  - Optional --smoke-check self-test mode for verifying packaged PyInstaller runtimes
 """
 
-import sys
-import os
-import socket
 import argparse
+import asyncio
+import json
+import os
 import secrets
 import signal
-import asyncio
+import socket
+import sys
 from pathlib import Path
 
 # Add backend directory to path for both normal execution and PyInstaller bundles
@@ -32,13 +33,38 @@ def get_default_data_dir() -> Path:
     app_name = "Agentix"
     home = Path.home()
     if sys.platform == "darwin":
-        path = home / "Library" / "Application Support" / app_name
-    elif sys.platform == "win32":
+        return home / "Library" / "Application Support" / app_name
+    if sys.platform == "win32":
         app_data = os.getenv("APPDATA")
-        path = Path(app_data) / app_name if app_data else home / "AppData" / "Roaming" / app_name
-    else:
-        path = home / ".local" / "share" / app_name
-    return path
+        return Path(app_data) / app_name if app_data else home / "AppData" / "Roaming" / app_name
+    xdg_data = os.getenv("XDG_DATA_HOME")
+    return Path(xdg_data) / app_name if xdg_data else home / ".local" / "share" / app_name
+
+
+def ensure_desktop_jwt_secret(config_dir: Path) -> str:
+    """Load existing per-install 64-char JWT secret or create one securely."""
+    env_secret = (os.getenv("JWT_SECRET_KEY") or os.getenv("JWT_SECRET") or "").strip()
+    if len(env_secret) >= 32:
+        return env_secret
+
+    config_dir.mkdir(parents=True, exist_ok=True)
+    secret_path = config_dir / ".jwt_secret"
+    if secret_path.exists():
+        try:
+            existing = secret_path.read_text(encoding="utf-8").strip()
+            if len(existing) >= 32:
+                return existing
+        except OSError:
+            pass
+
+    generated = secrets.token_hex(32)
+    try:
+        secret_path.write_text(generated, encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(secret_path, 0o600)
+    except OSError:
+        pass
+    return generated
 
 
 def find_free_port() -> int:
@@ -55,45 +81,70 @@ def parse_arguments():
     parser.add_argument("--token", type=str, default="", help="Per-session authorization token")
     parser.add_argument("--data-dir", type=str, default="", help="Directory for local database and storage")
     parser.add_argument("--cors-origin", type=str, default="", help="Additional CORS origins to permit")
+    parser.add_argument("--smoke-check", action="store_true", help="Verify runtime imports and exit cleanly")
     return parser.parse_args()
 
 
-def main():
-    args = parse_arguments()
+def _run_smoke_check() -> int:
+    os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+    os.environ.setdefault("FLAGS_enable_pir_api", "0")
+    results = {}
+    for mod in [
+        "fastapi",
+        "uvicorn",
+        "sqlalchemy",
+        "cryptography",
+        "keyring",
+        "qrcode",
+        "pandas",
+        "sklearn",
+        "xgboost",
+        "lightgbm",
+        "catboost",
+        "shap",
+        "pymupdf",
+        "docx",
+        "pptx",
+        "reportlab",
+        "PIL",
+        "core.security.credentials",
+        "core.system.backup",
+        "core.documents.pipeline",
+    ]:
+        try:
+            __import__(mod)
+            results[mod] = "ok"
+        except Exception as exc:
+            results[mod] = f"error: {exc}"
 
-    # 1. Determine Port & Session Token
-    port = args.port if args.port > 0 else find_free_port()
-    session_token = args.token.strip() or secrets.token_hex(24)
+    for optional_mod in ["paddle", "paddleocr", "paddlex"]:
+        try:
+            __import__(optional_mod)
+            results[optional_mod] = "ok"
+        except Exception as exc:
+            results[optional_mod] = f"unavailable: {exc}"
+    try:
+        from paddlex.utils.deps import get_dep_version
+        results["paddlex_ocr_deps"] = (
+            "ok"
+            if get_dep_version("opencv-contrib-python") and get_dep_version("pypdfium2")
+            else "unavailable"
+        )
+    except Exception as exc:
+        results["paddlex_ocr_deps"] = f"unavailable: {exc}"
 
-    # 2. Determine and Prepare Application Data Directory
-    data_dir = Path(args.data_dir).resolve() if args.data_dir else get_default_data_dir()
-    db_path = data_dir / "agentix.db"
-    parquet_dir = data_dir / "data" / "temp"
-    models_dir = data_dir / "models"
-    logs_dir = data_dir / "logs"
+    print(json.dumps({"smoke_check": results}, indent=2))
+    failed_core = [
+        k
+        for k, v in results.items()
+        if k not in ("paddle", "paddleocr", "paddlex", "paddlex_ocr_deps") and not v.startswith("ok")
+    ]
+    return 1 if failed_core else 0
 
-    for d in [data_dir, parquet_dir, models_dir, logs_dir]:
-        d.mkdir(parents=True, exist_ok=True)
 
-    # 3. Configure Environment before loading FastAPI and SQLAlchemy
-    os.environ["DATABASE_URL"] = f"sqlite:///{db_path}"
-    os.environ["AGENTIX_DATA_DIR"] = str(data_dir)
-    os.environ["AGENTIX_SESSION_TOKEN"] = session_token
-    os.environ["AGENTIX_DESKTOP_MODE"] = "true"
-    os.environ["PORT"] = str(port)
-    os.environ["ALLOWED_ORIGINS"] = (
-        "http://localhost:3000,http://127.0.0.1:3000,"
-        "tauri://localhost,http://tauri.localhost,http://localhost:1420,http://127.0.0.1:1420"
-        + (f",{args.cors_origin}" if args.cors_origin else "")
-    )
+class DesktopTokenASIMiddleware:
+    """Pure ASGI middleware enforcing per-session X-Agentix-Token on HTTP and WebSockets."""
 
-    # 4. Import Core Application
-    import uvicorn
-    from fastapi import Request, Response
-    from fastapi.responses import JSONResponse
-    from core.api.main import app
-
-    # 5. Attach Desktop Security Token Verification Middleware
     PUBLIC_PATHS = {
         "/health",
         "/metrics",
@@ -105,51 +156,173 @@ def main():
         "/api/v1/system/readiness",
     }
 
-    @app.middleware("http")
-    async def verify_desktop_token(request: Request, call_next):
-        path = request.url.path
-        if path in PUBLIC_PATHS or request.method == "OPTIONS":
-            return await call_next(request)
+    def __init__(self, app, session_token: str, allowed_origins: list[str]):
+        self.app = app
+        self.session_token = session_token
+        self.allowed_origins = set(allowed_origins)
 
-        # Token check via header or query parameter
-        auth_header = request.headers.get("x-agentix-token")
-        query_token = request.query_params.get("token")
-        incoming_token = auth_header or query_token
+    def _extract_token_from_scope(self, scope) -> str:
+        headers = dict(scope.get("headers") or [])
+        hdr_tok = headers.get(b"x-agentix-token")
+        if hdr_tok:
+            return hdr_tok.decode("utf-8", errors="ignore").strip()
 
-        if not incoming_token or incoming_token != session_token:
-            return JSONResponse(
-                status_code=403,
-                content={
-                    "status": "error",
-                    "detail": "Unauthorized local client: valid X-Agentix-Token header required.",
-                },
-            )
-        return await call_next(request)
+        raw_qs = (scope.get("query_string") or b"").decode("utf-8", errors="ignore")
+        if raw_qs:
+            from urllib.parse import parse_qs
+            qs = parse_qs(raw_qs)
+            vals = qs.get("token")
+            if vals:
+                return vals[0].strip()
+        return ""
 
-    # 6. Add Graceful Remote Shutdown Endpoint
-    shutdown_event = asyncio.Event()
+    async def __call__(self, scope, receive, send):
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
 
+        path = scope.get("path", "")
+        method = scope.get("method", "GET")
+
+        if scope_type == "http" and (path in self.PUBLIC_PATHS or method == "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+
+        incoming = self._extract_token_from_scope(scope)
+        if not incoming or not secrets.compare_digest(incoming, self.session_token):
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 4403})
+                return
+
+            headers = dict(scope.get("headers") or [])
+            origin = headers.get(b"origin", b"").decode("utf-8", errors="ignore")
+            resp_headers = [(b"content-type", b"application/json")]
+            if origin and (
+                origin in self.allowed_origins
+                or origin.startswith("http://127.0.0.1:")
+                or origin.startswith("http://localhost:")
+            ):
+                resp_headers.extend([
+                    (b"access-control-allow-origin", origin.encode("utf-8")),
+                    (b"access-control-allow-credentials", b"true"),
+                ])
+
+            body = json.dumps({
+                "status": "error",
+                "detail": "Unauthorized local client: valid X-Agentix-Token header required.",
+            }).encode("utf-8")
+            await send({"type": "http.response.start", "status": 403, "headers": resp_headers})
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        await self.app(scope, receive, send)
+
+
+def main():
+    args = parse_arguments()
+    if args.smoke_check:
+        sys.exit(_run_smoke_check())
+
+    # 1. Determine Port & Session Token
+    port = args.port if args.port > 0 else find_free_port()
+    session_token = args.token.strip() or secrets.token_hex(24)
+
+    # 2. Prepare Persistent OS Application Data Directory
+    data_dir = Path(args.data_dir).expanduser().resolve() if args.data_dir else get_default_data_dir().resolve()
+    os.environ["AGENTIX_DATA_DIR"] = str(data_dir)
+    os.environ["AGENTIX_SESSION_TOKEN"] = session_token
+    os.environ["AGENTIX_DESKTOP_MODE"] = "true"
+    os.environ["PORT"] = str(port)
+    if not (os.getenv("OTEL_TRACES_EXPORTER_ENDPOINT") or "").strip():
+        os.environ.setdefault("TELEMETRY_ENABLED", "false")
+
+    from core.paths import (
+        configure_runtime_env,
+        get_attachments_dir,
+        get_backups_dir,
+        get_config_dir,
+        get_datasets_dir,
+        get_db_path,
+        get_documents_dir,
+        get_logs_dir,
+        get_paddleocr_models_dir,
+        get_reports_dir,
+        get_temp_uploads_dir,
+    )
+
+    configure_runtime_env()
+    for path_fn in (
+        get_temp_uploads_dir,
+        get_datasets_dir,
+        get_documents_dir,
+        get_attachments_dir,
+        get_paddleocr_models_dir,
+        get_reports_dir,
+        get_backups_dir,
+        get_logs_dir,
+        get_config_dir,
+    ):
+        path_fn()
+
+    # 3. Configure Security, Database & Origins BEFORE loading FastAPI / SQLAlchemy
+    db_path = get_db_path()
+    os.environ["DATABASE_URL"] = f"sqlite:///{db_path}"
+    os.environ["JWT_SECRET_KEY"] = ensure_desktop_jwt_secret(get_config_dir())
+    os.environ.setdefault("ENVIRONMENT", "production")
+
+    allowed_origins = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://localhost:1420",
+        "http://127.0.0.1:1420",
+    ]
+    if args.cors_origin:
+        allowed_origins.extend([o.strip() for o in args.cors_origin.split(",") if o.strip()])
+    os.environ["ALLOWED_ORIGINS"] = ",".join(allowed_origins)
+    os.environ.setdefault("ALLOWED_ORIGIN_REGEX", r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
+
+    # 4. Import Core Application
+    import uvicorn
+    from fastapi import Request
+    from core.api.main import app
+    from core.repositories.database import checkpoint_wal
+
+    # 5. Graceful Shutdown Endpoint (flushes WAL checkpoint cleanly before exit)
     @app.post("/api/v1/system/shutdown")
     async def trigger_shutdown(request: Request):
-        shutdown_event.set()
-        asyncio.get_event_loop().call_later(0.1, lambda: setattr(server, "should_exit", True))
+        try:
+            checkpoint_wal()
+        except Exception:
+            pass
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.1, lambda: setattr(server, "should_exit", True))
         return {"status": "ok", "message": "Agentix desktop backend is shutting down."}
 
-    # 8. Machine-Readable Handshake for Tauri Desktop Shell (Emitted when server is live)
+    # 6. Handshake emission when FastAPI startup completes
     @app.on_event("startup")
     async def on_startup():
         handshake_msg = (
             f"[AGENTIX_BACKEND_READY] "
             f"PORT={port} "
-            f"TOKEN={session_token} "
             f"DATA_DIR={data_dir} "
             f"PID={os.getpid()}"
         )
         print(handshake_msg, flush=True)
 
-    # 9. Configure Uvicorn Server
+    @app.on_event("shutdown")
+    async def on_shutdown():
+        checkpoint_wal()
+
+    # Wrap with pure ASGI desktop token gate (supports HTTP, WebSockets, and CORS-safe 403)
+    protected_app = DesktopTokenASIMiddleware(app, session_token=session_token, allowed_origins=allowed_origins)
+
+    # 7. Configure & Start Uvicorn
     config = uvicorn.Config(
-        app=app,
+        app=protected_app,
         host="127.0.0.1",
         port=port,
         log_level="info",
@@ -157,15 +330,18 @@ def main():
     )
     server = uvicorn.Server(config)
 
-    # 10. Signal Handlers
     def handle_signal(sig, frame):
         print(f"\n[AGENTIX_BACKEND] Received signal {sig}, terminating gracefully...", flush=True)
+        try:
+            checkpoint_wal()
+        except Exception:
+            pass
         server.should_exit = True
 
     signal.signal(signal.SIGINT, handle_signal)
-    signal.signal(signal.SIGTERM, handle_signal)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, handle_signal)
 
-    # 11. Run Server
     try:
         server.run()
     except Exception as e:

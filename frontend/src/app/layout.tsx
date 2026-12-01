@@ -22,14 +22,14 @@ export const metadata: Metadata = {
   manifest: '/manifest.webmanifest',
   icons: {
     icon: [
-      { url: '/favicon.svg?v=2', type: 'image/svg+xml' },
-      { url: '/favicon.ico?v=2', sizes: 'any' },
-      { url: '/icon-192.png?v=2', type: 'image/png', sizes: '192x192' },
-      { url: '/icon-512.png?v=2', type: 'image/png', sizes: '512x512' },
+      { url: '/favicon.svg?v=3', type: 'image/svg+xml' },
+      { url: '/favicon.ico?v=3', sizes: 'any' },
+      { url: '/icon-192.png?v=3', type: 'image/png', sizes: '192x192' },
+      { url: '/icon-512.png?v=3', type: 'image/png', sizes: '512x512' },
     ],
-    shortcut: '/favicon.svg?v=2',
+    shortcut: '/favicon.svg?v=3',
     apple: [
-      { url: '/apple-touch-icon.png?v=2', sizes: '180x180', type: 'image/png' },
+      { url: '/apple-touch-icon.png?v=3', sizes: '180x180', type: 'image/png' },
     ],
   },
   openGraph: {
@@ -40,7 +40,7 @@ export const metadata: Metadata = {
     type: 'website',
     images: [
       {
-        url: '/og-image.png?v=2',
+        url: '/og-image.png?v=3',
         width: 1200,
         height: 630,
         type: 'image/png',
@@ -52,7 +52,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     title: "Agentix • Institutional AI Intelligence Platform",
     description: "Secure, customizable AI and Data Science capabilities unified in one enterprise platform.",
-    images: ['/og-image.png?v=2'],
+    images: ['/og-image.png?v=3'],
   },
 };
 

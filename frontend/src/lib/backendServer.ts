@@ -11,7 +11,7 @@ export function getServerBackendBase(): string {
     return configured.replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
   }
   if (process.env.NODE_ENV !== 'production') {
-    return 'http://127.0.0.1:8000';
+    return 'http://127.0.0.1:8001';
   }
   return 'https://agentix-api-lord.onrender.com';
 }

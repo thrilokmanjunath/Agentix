@@ -1,14 +1,14 @@
 'use client';
 
+import { ensureDesktopReady, isDesktopApp } from './desktop';
+import { getStoredDesktopJwt } from './desktopNextAuthShim';
+
 let cachedToken: string | null = null;
 let cachedTokenExpiresAt = 0;
 let inFlightTokenPromise: Promise<string | null> | null = null;
 
 /**
- * Resolves the FastAPI backend origin for browser-side calls.
- * - Uses NEXT_PUBLIC_API_URL when configured.
- * - On non-local hosts, defaults to same-origin ('') so Next.js rewrites (/api/v1/*) handle proxying.
- * - On localhost/127.0.0.1 without NEXT_PUBLIC_API_URL, defaults to local dev port 8000.
+ * Resolves the FastAPI backend origin for browser-side or Tauri WebView calls.
  */
 export function getClientBackendBase(): string {
   const configured = (process.env.NEXT_PUBLIC_API_URL || '').trim();
@@ -16,7 +16,6 @@ export function getClientBackendBase(): string {
     return configured.replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
   }
   if (typeof window !== 'undefined') {
-    // If running in Desktop Native mode with dynamic or stored port
     const desktopPort = sessionStorage.getItem('agentix_desktop_port');
     if (desktopPort) {
       return `http://127.0.0.1:${desktopPort}`;
@@ -36,6 +35,10 @@ export function clearBackendAuthToken(): void {
 }
 
 export async function getBackendAuthToken(forceRefresh = false): Promise<string | null> {
+  if (isDesktopApp()) {
+    return getStoredDesktopJwt();
+  }
+
   const now = Date.now();
   if (!forceRefresh && cachedToken && now < cachedTokenExpiresAt - 30_000) {
     return cachedToken;
@@ -78,47 +81,91 @@ export async function getBackendAuthToken(forceRefresh = false): Promise<string 
 export async function getBackendAuthHeaders(
   extraHeaders: Record<string, string> = {}
 ): Promise<Record<string, string>> {
-  const token = await getBackendAuthToken();
-  if (token) {
-    return {
-      ...extraHeaders,
-      Authorization: `Bearer ${token}`,
-    };
+  if (isDesktopApp()) {
+    await ensureDesktopReady();
   }
-  return { ...extraHeaders };
+  const token = await getBackendAuthToken();
+  const desktopToken =
+    typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') : null;
+
+  return {
+    ...extraHeaders,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(desktopToken ? { 'X-Agentix-Token': desktopToken } : {}),
+  };
+}
+
+export async function backendUrl(path: string): Promise<string> {
+  if (isDesktopApp()) {
+    await ensureDesktopReady();
+  }
+  const base = getClientBackendBase();
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${normalizedPath}`;
 }
 
 export async function backendFetch(
   path: string,
   init: RequestInit = {}
 ): Promise<Response> {
+  if (isDesktopApp()) {
+    await ensureDesktopReady();
+  }
+
   const base = getClientBackendBase();
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${base}${normalizedPath}`;
 
   const token = await getBackendAuthToken();
+  const desktopToken =
+    typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') : null;
+
   const headers = new Headers(init.headers);
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-
-  // Inject desktop sidecar token when operating in desktop native mode
-  if (typeof window !== 'undefined') {
-    const desktopToken = sessionStorage.getItem('agentix_desktop_token');
-    if (desktopToken && !headers.has('X-Agentix-Token')) {
-      headers.set('X-Agentix-Token', desktopToken);
-    }
+  if (desktopToken && !headers.has('X-Agentix-Token')) {
+    headers.set('X-Agentix-Token', desktopToken);
   }
 
   const res = await fetch(url, { ...init, headers });
-  if (res.status === 401 && token) {
-    // Retry once with a fresh token in case session/token rotated
+  if (res.status === 401 && token && !isDesktopApp()) {
     const refreshed = await getBackendAuthToken(true);
     if (refreshed && refreshed !== token) {
       const retryHeaders = new Headers(init.headers);
       retryHeaders.set('Authorization', `Bearer ${refreshed}`);
+      if (desktopToken && !retryHeaders.has('X-Agentix-Token')) {
+        retryHeaders.set('X-Agentix-Token', desktopToken);
+      }
       return fetch(url, { ...init, headers: retryHeaders });
     }
   }
   return res;
+}
+
+/**
+ * Unified helper for calls that hit Next.js `/api/...` routes on Web and
+ * corresponding FastAPI endpoints on Desktop (e.g. profile, settings, dashboard, workspaces).
+ */
+const DESKTOP_API_ROUTE_MAP: Record<string, string> = {
+  '/api/users/profile': '/api/v1/platform/users/profile',
+  '/api/users/settings': '/api/v1/platform/users/settings',
+  '/api/workspaces': '/api/v1/platform/workspaces',
+  '/api/dashboard': '/api/v1/platform/desktop/dashboard',
+  '/api/notifications': '/api/v1/platform/notifications',
+  '/api/datasets': '/api/v1/platform/datasets',
+  '/api/activity-logs': '/api/v1/platform/recent-activity',
+  '/api/benchmark-stats': '/api/v1/platform/benchmark-stats',
+  '/api/admin': '/api/v1/platform/admin/overview',
+  '/api/auth/register': '/api/v1/auth/register',
+};
+
+export async function appApiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  if (!isDesktopApp()) {
+    return fetch(path, init);
+  }
+  const [pathname, query] = path.split('?');
+  const mapped = DESKTOP_API_ROUTE_MAP[pathname] || pathname;
+  const target = query ? `${mapped}?${query}` : mapped;
+  return backendFetch(target, init);
 }

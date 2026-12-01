@@ -4,7 +4,7 @@ import React from 'react';
 
 export interface AgentixLogoProps extends React.SVGProps<SVGSVGElement> {
   size?: number | string;
-  variant?: 'solar-gold' | 'alabaster' | 'celestial-teal' | 'monochrome' | 'current';
+  variant?: 'monochrome' | 'white' | 'dark' | 'current' | 'alabaster' | 'solar-gold' | 'celestial-teal';
   showGlow?: boolean;
   className?: string;
 }
@@ -21,7 +21,7 @@ export interface AgentixLogoProps extends React.SVGProps<SVGSVGElement> {
  */
 export const AgentixLogo: React.FC<AgentixLogoProps> = ({
   size = 28,
-  variant = 'solar-gold',
+  variant = 'monochrome',
   showGlow = false,
   className = '',
   ...props
@@ -44,63 +44,41 @@ export const AgentixLogo: React.FC<AgentixLogoProps> = ({
       {...props}
     >
       <defs>
-        {/* Solar Gold Astrological Gradient (Sun Surya: 1 + Saturn Shani: 8) */}
-        <linearGradient id={`agentix-solar-gold-${idSuffix}`} x1="150" y1="150" x2="850" y2="850" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#fbbf24" />
-          <stop offset="38%" stopColor="#f59e0b" />
-          <stop offset="70%" stopColor="#d97706" />
-          <stop offset="100%" stopColor="#b45309" />
-        </linearGradient>
-
-        {/* Celestial Teal Astrological Gradient (Mercury Budha + Venus Shukra) */}
-        <linearGradient id={`agentix-celestial-teal-${idSuffix}`} x1="150" y1="150" x2="850" y2="850" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#2dd4bf" />
-          <stop offset="50%" stopColor="#0d9488" />
-          <stop offset="100%" stopColor="#115e59" />
-        </linearGradient>
-
-        {/* Diamond Alabaster Gradient (Kethu / Pure Diamond Intellect) */}
-        <linearGradient id={`agentix-alabaster-${idSuffix}`} x1="200" y1="150" x2="800" y2="850" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="70%" stopColor="#f1f5f9" />
-          <stop offset="100%" stopColor="#cbd5e1" />
-        </linearGradient>
-
-        {/* Ethereal Glow Filter */}
         {showGlow && (
-          <filter id={`agentix-glow-${idSuffix}`} x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="35" result="blur" />
-            <feComposite in="SourceGraphic" in2="blur" operator="over" />
-          </filter>
+          <>
+            <radialGradient id={`agentix-mono-glow-${idSuffix}`} cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="currentColor" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+            </radialGradient>
+            <filter id={`agentix-glow-${idSuffix}`} x="-20%" y="-20%" width="140%" height="140%">
+              <feGaussianBlur stdDeviation="24" result="blur" />
+              <feComposite in="SourceGraphic" in2="blur" operator="over" />
+            </filter>
+          </>
         )}
       </defs>
 
-      {/* Subtle Golden Ratio Cosmic Aura */}
+      {/* Subtle Monochrome Aura */}
       {showGlow && (
         <circle
           cx="500"
           cy="500"
           r="420"
-          fill="url(#agentix-solar-gold-glow)"
-          opacity="0.12"
-          className="animate-pulse"
+          fill={`url(#agentix-mono-glow-${idSuffix})`}
+          opacity="0.35"
         />
       )}
 
-      {/* Main Continuous Sacred Geometry Emblem */}
+      {/* Main Continuous Sacred Geometry Emblem (Original Black & White Brand Identity) */}
       <path
         d={pathData}
         fillRule="evenodd"
         clipRule="evenodd"
         fill={
-          variant === 'solar-gold'
-            ? `url(#agentix-solar-gold-${idSuffix})`
-            : variant === 'celestial-teal'
-            ? `url(#agentix-celestial-teal-${idSuffix})`
-            : variant === 'alabaster'
-            ? `url(#agentix-alabaster-${idSuffix})`
-            : variant === 'current'
-            ? 'currentColor'
+          variant === 'white'
+            ? '#ffffff'
+            : variant === 'dark'
+            ? '#0a0a0b'
             : 'currentColor'
         }
         filter={showGlow ? `url(#agentix-glow-${idSuffix})` : undefined}
