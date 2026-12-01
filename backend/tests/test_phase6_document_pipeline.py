@@ -33,10 +33,24 @@ def _admin_headers() -> dict:
 def _make_text_image_bytes(text: str = "AGX INVOICE 9087") -> bytes:
     img = Image.new("RGB", (680, 180), (255, 255, 255))
     draw = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 34)
-    except Exception:
-        font = ImageFont.load_default()
+    font = None
+    for font_path in (
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+    ):
+        if Path(font_path).exists():
+            try:
+                font = ImageFont.truetype(font_path, 36)
+                break
+            except Exception:
+                pass
+    if font is None:
+        try:
+            font = ImageFont.load_default(size=36)
+        except TypeError:
+            font = ImageFont.load_default()
     draw.text((24, 55), text, fill=(0, 0, 0), font=font)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
