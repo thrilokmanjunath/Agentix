@@ -49,6 +49,10 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
+      - name: Install OpenMP runtime for LightGBM (macOS)
+        if: runner.os == 'macOS'
+        run: brew list libomp >/dev/null 2>&1 || brew install libomp
+
       - name: Install backend dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
