@@ -50,6 +50,16 @@ def _is_cancelled(db: Session, job_id: str) -> bool:
     return bool(val)
 
 
+def _is_sqlite_session(db: Session) -> bool:
+    """Return True only when the SQLAlchemy Session is bound to a SQLite database."""
+    try:
+        bind = db.get_bind() if hasattr(db, "get_bind") else getattr(db, "bind", None)
+    except Exception:
+        bind = getattr(db, "bind", None)
+    dialect = getattr(bind, "dialect", None)
+    return getattr(dialect, "name", "") == "sqlite"
+
+
 def _advance_job(db: Session, job: DocumentJob, stage_name: str, stage_idx: int, progress: int) -> None:
     job.status = "running"
     job.current_stage = stage_name
@@ -252,11 +262,13 @@ def process_document_job(job_id: str) -> Dict[str, Any]:
                 raise InterruptedError("Cancelled before indexing")
             _advance_job(db, job, "index", 7, 92)
 
+            is_sqlite = _is_sqlite_session(db)
             db.query(DocumentChunk).filter_by(document_id=doc.id).delete()
-            try:
-                db.execute(sql_text("DELETE FROM document_chunks_fts WHERE document_id = :did"), {"did": doc.id})
-            except Exception:
-                pass
+            if is_sqlite:
+                try:
+                    db.execute(sql_text("DELETE FROM document_chunks_fts WHERE document_id = :did"), {"did": doc.id})
+                except Exception:
+                    db.rollback()
             db.commit()
 
             chunks = _chunk_pages(extracted["pages"])
@@ -274,21 +286,22 @@ def process_document_job(job_id: str) -> Dict[str, Any]:
                 )
                 db.add(chunk_row)
                 db.flush()
-                try:
-                    db.execute(
-                        sql_text(
-                            "INSERT INTO document_chunks_fts(chunk_id, document_id, owner_id, content) "
-                            "VALUES (:cid, :did, :oid, :content)"
-                        ),
-                        {
-                            "cid": chunk_row.id,
-                            "did": doc.id,
-                            "oid": doc.owner_id,
-                            "content": ch["content"],
-                        },
-                    )
-                except Exception:
-                    pass
+                if is_sqlite:
+                    try:
+                        db.execute(
+                            sql_text(
+                                "INSERT INTO document_chunks_fts(chunk_id, document_id, owner_id, content) "
+                                "VALUES (:cid, :did, :oid, :content)"
+                            ),
+                            {
+                                "cid": chunk_row.id,
+                                "did": doc.id,
+                                "oid": doc.owner_id,
+                                "content": ch["content"],
+                            },
+                        )
+                    except Exception:
+                        db.rollback()
             db.commit()
 
             # Stage 8: Grounded Report Record
@@ -365,24 +378,26 @@ def search_documents(
         return []
 
     chunk_rows: List[DocumentChunk] = []
-    fts_expr = " OR ".join(tokens)
-    try:
-        sql = "SELECT chunk_id FROM document_chunks_fts WHERE document_chunks_fts MATCH :q"
-        params: Dict[str, Any] = {"q": fts_expr}
-        if not is_admin:
-            sql += " AND owner_id = :oid"
-            params["oid"] = owner_id
-        sql += " LIMIT :lim"
-        params["lim"] = max(1, limit * 3)
-        hits = db.execute(sql_text(sql), params).fetchall()
-        hit_ids = [r[0] for r in hits]
-        if hit_ids:
-            q = db.query(DocumentChunk).filter(DocumentChunk.id.in_(hit_ids))
-            if document_ids:
-                q = q.filter(DocumentChunk.document_id.in_(document_ids))
-            chunk_rows = q.all()
-    except Exception:
-        chunk_rows = []
+    if _is_sqlite_session(db):
+        fts_expr = " OR ".join(tokens)
+        try:
+            sql = "SELECT chunk_id FROM document_chunks_fts WHERE document_chunks_fts MATCH :q"
+            params: Dict[str, Any] = {"q": fts_expr}
+            if not is_admin:
+                sql += " AND owner_id = :oid"
+                params["oid"] = owner_id
+            sql += " LIMIT :lim"
+            params["lim"] = max(1, limit * 3)
+            hits = db.execute(sql_text(sql), params).fetchall()
+            hit_ids = [r[0] for r in hits]
+            if hit_ids:
+                q = db.query(DocumentChunk).filter(DocumentChunk.id.in_(hit_ids))
+                if document_ids:
+                    q = q.filter(DocumentChunk.document_id.in_(document_ids))
+                chunk_rows = q.all()
+        except Exception:
+            db.rollback()
+            chunk_rows = []
 
     if not chunk_rows:
         q = db.query(DocumentChunk)
