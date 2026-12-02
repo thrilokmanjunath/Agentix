@@ -52,12 +52,11 @@ TAURI_BIN_DIR="${REPO_ROOT}/desktop/src-tauri/bin"
 mkdir -p "${DIST_DIR}" "${BUILD_DIR}" "${TAURI_BIN_DIR}"
 
 if [ "${OS}" = "Darwin" ]; then
-    # Ensure libxgboost.dylib can resolve bundled libomp.dylib via @loader_path on both ARM64 & Intel macOS
+    # Ensure libxgboost.dylib includes @loader_path while preserving @rpath/libomp.dylib in venv.
     XGB_DYLIB="$("${PYTHON}" -c "import os, xgboost; p=os.path.join(os.path.dirname(xgboost.__file__), 'lib', 'libxgboost.dylib'); print(p if os.path.exists(p) else '')" 2>/dev/null || true)"
     if [ -n "${XGB_DYLIB}" ] && [ -f "${XGB_DYLIB}" ]; then
-        if ! otool -l "${XGB_DYLIB}" | grep -q "@loader_path"; then
+        if ! otool -l "${XGB_DYLIB}" | grep -qx " *path @loader_path\$"; then
             install_name_tool -add_rpath "@loader_path" "${XGB_DYLIB}" || true
-            install_name_tool -add_rpath "@loader_path/../.." "${XGB_DYLIB}" || true
             codesign --force -s - "${XGB_DYLIB}" >/dev/null 2>&1 || true
         fi
     fi

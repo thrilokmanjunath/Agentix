@@ -7,7 +7,7 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const arch = searchParams.get('arch');
   const isIntel = arch === 'intel' || arch === 'x64';
-  const filename = isIntel ? 'Agentix-1.0.3-x64.dmg' : 'Agentix-1.0.3-arm64.dmg';
+  const filename = isIntel ? 'Agentix-1.0.4-x64.dmg' : 'Agentix-1.0.4-arm64.dmg';
 
   const filePath = path.join(process.cwd(), 'public', 'downloads', filename);
 

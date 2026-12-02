@@ -154,6 +154,7 @@ for pkg in ["xgboost", "lightgbm", "catboost", "shap", "pymupdf"]:
     except Exception:
         pass
 
+_homebrew_omp_path = None
 if sys.platform == "darwin":
     omp_candidates = [
         "/opt/homebrew/opt/libomp/lib/libomp.dylib",
@@ -170,9 +171,10 @@ if sys.platform == "darwin":
         pass
     for omp_candidate in omp_candidates:
         if os.path.exists(omp_candidate):
-            binaries.append((omp_candidate, "."))
-            binaries.append((omp_candidate, "xgboost/lib"))
-            binaries.append((omp_candidate, "xgboost/.dylibs"))
+            _homebrew_omp_path = os.path.realpath(omp_candidate)
+            binaries.append((_homebrew_omp_path, "."))
+            binaries.append((_homebrew_omp_path, "xgboost/lib"))
+            binaries.append((_homebrew_omp_path, "xgboost/.dylibs"))
             break
 
 for pkg in ["certifi", "xgboost", "lightgbm", "catboost", "shap"]:
@@ -231,6 +233,16 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+
+if sys.platform == "darwin" and _homebrew_omp_path:
+    a.binaries = [
+        (item[0], _homebrew_omp_path, "BINARY")
+        if item[0] in ("libomp.dylib", "sklearn/.dylibs/libomp.dylib")
+        else item
+        for item in a.binaries
+    ]
+    if not any(item[0] == "libomp.dylib" for item in a.binaries):
+        a.binaries.append(("libomp.dylib", _homebrew_omp_path, "BINARY"))
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

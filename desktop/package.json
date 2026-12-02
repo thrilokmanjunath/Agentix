@@ -1,6 +1,6 @@
 {
   "name": "agentix-desktop",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Agentix Native Desktop Shell",
   "private": true,
   "scripts": {

@@ -86,9 +86,24 @@ def parse_arguments():
     return parser.parse_args()
 
 
+def _preload_macos_openmp() -> None:
+    if sys.platform != "darwin" or not hasattr(sys, "_MEIPASS"):
+        return
+    import ctypes
+    for rel in (os.path.join("xgboost", "lib", "libomp.dylib"), "libomp.dylib"):
+        cand = os.path.join(sys._MEIPASS, rel)
+        if os.path.isfile(cand):
+            try:
+                ctypes.CDLL(cand, mode=getattr(ctypes, "RTLD_GLOBAL", 0))
+                break
+            except OSError:
+                pass
+
+
 def _run_smoke_check() -> int:
     os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
     os.environ.setdefault("FLAGS_enable_pir_api", "0")
+    _preload_macos_openmp()
     results = {}
     for mod in [
         "fastapi",
@@ -116,7 +131,8 @@ def _run_smoke_check() -> int:
             __import__(mod)
             results[mod] = "ok"
         except Exception as exc:
-            results[mod] = f"error: {exc}"
+            cause = getattr(exc, "__cause__", None)
+            results[mod] = f"error: {exc}" + (f" (cause: {cause})" if cause else "")
 
     for optional_mod in ["paddle", "paddleocr", "paddlex"]:
         try:
@@ -224,6 +240,7 @@ class DesktopTokenASIMiddleware:
 
 def main():
     multiprocessing.freeze_support()
+    _preload_macos_openmp()
     try:
         from core.services.http_utils import sanitize_tls_and_proxy_env
         sanitize_tls_and_proxy_env()
