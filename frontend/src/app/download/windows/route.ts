@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const filename = 'Agentix-1.0.0-x64.msi';
+  const filename = 'Agentix-1.0.2-x64.msi';
   const filePath = path.join(process.cwd(), 'public', 'downloads', filename);
 
   // If a genuine installer binary (> 10MB) exists locally on the server

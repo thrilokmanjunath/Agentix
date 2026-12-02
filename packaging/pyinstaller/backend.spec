@@ -154,6 +154,18 @@ for pkg in ["xgboost", "lightgbm", "catboost", "shap", "pymupdf"]:
     except Exception:
         pass
 
+if sys.platform == "darwin":
+    for omp_candidate in (
+        "/opt/homebrew/opt/libomp/lib/libomp.dylib",
+        "/usr/local/opt/libomp/lib/libomp.dylib",
+        "/opt/homebrew/lib/libomp.dylib",
+        "/usr/local/lib/libomp.dylib",
+    ):
+        if os.path.exists(omp_candidate):
+            binaries.append((omp_candidate, "."))
+            binaries.append((omp_candidate, "xgboost/lib"))
+            break
+
 for pkg in ["certifi", "xgboost", "lightgbm", "catboost", "shap"]:
     try:
         datas += collect_data_files(pkg)
