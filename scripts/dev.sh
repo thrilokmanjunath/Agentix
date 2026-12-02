@@ -150,7 +150,7 @@ echo "$BACKEND_PID" > "$ROOT_DIR/.run/backend.pid"
 
 # Wait for backend health check
 BACKEND_ONLINE=false
-for i in {1..30}; do
+for i in {1..60}; do
     if curl -s "http://127.0.0.1:$BACKEND_PORT/health" | grep -q "status"; then
         BACKEND_ONLINE=true
         break

@@ -151,3 +151,66 @@ def test_desktop_onboarding_profile_settings_and_diagnostics(monkeypatch):
                 db.delete(u)
                 db.commit()
             db.close()
+
+
+def test_desktop_quick_login_guard_and_google_config(monkeypatch):
+    # Outside desktop mode, quick-login must be blocked with 403
+    monkeypatch.setenv("AGENTIX_DESKTOP_MODE", "false")
+    res_blocked = client.post("/api/v1/auth/desktop/quick-login")
+    assert res_blocked.status_code == 403
+
+    # Google OAuth config returns runtime availability cleanly without crashing
+    res_g = client.get("/api/v1/auth/google/config")
+    assert res_g.status_code == 200
+    g_data = res_g.json()
+    assert "configured" in g_data
+    assert "desktop_mode" in g_data
+
+    # Inside desktop mode, quick-login provisions or returns an active admin operator
+    db = SessionLocal()
+    pre_existing_operator = db.query(User).filter(User.email == "operator@agentix.local").first() is not None
+    db.close()
+    try:
+        monkeypatch.setenv("AGENTIX_DESKTOP_MODE", "true")
+        res_ok = client.post("/api/v1/auth/desktop/quick-login")
+        assert res_ok.status_code == 200, res_ok.text
+        payload = res_ok.json()
+        assert "access_token" in payload
+        assert payload["user"]["onboarding_completed"] is True
+        assert payload["user"]["role"] == "admin"
+    finally:
+        if not pre_existing_operator:
+            db = SessionLocal()
+            op = db.query(User).filter(User.email == "operator@agentix.local").first()
+            if op:
+                db.query(UserSettings).filter(UserSettings.user_id == op.id).delete()
+                db.query(Workspace).filter(Workspace.owner_id == op.id).delete()
+                db.delete(op)
+                db.commit()
+            db.close()
+
+
+def test_custom_openai_normalization_and_desktop_headers(monkeypatch):
+    from core.security.credentials import normalize_secret_provider
+    from core.hardware import models as hw_models
+
+    assert normalize_secret_provider("custom_openai") == "openai_compatible"
+    assert normalize_secret_provider("openai-compatible") == "openai_compatible"
+
+    hw_models._CLOUD_MODEL_CACHE[("openai_compatible", "test_key")] = (9999999999.0, {"models": ["test-model"]})
+    hw_models.ModelRegistry.clear_cloud_cache("custom_openai")
+    assert ("openai_compatible", "test_key") not in hw_models._CLOUD_MODEL_CACHE
+
+    monkeypatch.setenv("AGENTIX_DESKTOP_MODE", "true")
+    res = client.options(
+        "/api/v1/platform/ai/status",
+        headers={
+            "Origin": "tauri://localhost",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization, X-Agentix-Token, Cache-Control",
+        },
+    )
+    assert res.status_code in (200, 204)
+    assert res.headers.get("access-control-allow-origin") == "tauri://localhost"
+    assert "strict-transport-security" not in res.headers
+

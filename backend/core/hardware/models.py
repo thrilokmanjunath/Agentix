@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -7,16 +8,17 @@ import logging
 import requests
 from typing import Dict, List, Any, Optional, Tuple
 from core.config import settings
+from core.services.http_utils import NO_PROXY_OVERRIDES, call_with_cloud_resilience, sanitize_tls_and_proxy_env
 
 logger = logging.getLogger("agentix_v2")
 
 CLOUD_DEFAULT_CATALOG: Dict[str, List[str]] = {
     "gemini": [
-        "gemini-2.5-flash",
-        "gemini-2.5-pro",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
-        "gemini-1.5-pro",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-flash-latest",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro-preview",
     ],
     "openai": [
         "gpt-4o",
@@ -35,12 +37,13 @@ CLOUD_DEFAULT_CATALOG: Dict[str, List[str]] = {
 }
 
 _GEMINI_PREFERRED_ORDER = [
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-    "gemini-1.5-pro",
-    "gemini-1.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+    "gemini-3.1-pro-preview",
+    "gemini-pro-latest",
 ]
 
 CLOUD_PROVIDER_META: Dict[str, Dict[str, str]] = {
@@ -76,6 +79,7 @@ _VISION_NAME_HINTS = (
 _CLOUD_MODEL_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
 _OLLAMA_SHOW_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 60.0
+_FAIL_CACHE_TTL_SEC = 15.0
 _SHOW_CACHE_TTL_SEC = 30.0
 
 
@@ -94,6 +98,16 @@ def _infer_vision_hint(model_name: str) -> bool:
 
 
 class ModelRegistry:
+    @classmethod
+    def clear_cloud_cache(cls, provider: Optional[str] = None) -> None:
+        """Clear cached cloud model discovery results (optionally scoped to one provider)."""
+        if provider is None:
+            _CLOUD_MODEL_CACHE.clear()
+            return
+        prov = "openai_compatible" if provider.strip().lower() in ("custom_openai", "custom-openai") else provider.strip().lower()
+        for k in [key for key in list(_CLOUD_MODEL_CACHE.keys()) if key[0] == prov]:
+            _CLOUD_MODEL_CACHE.pop(k, None)
+
     @classmethod
     def inspect_ollama_model(cls, model_name: str, base_url: Optional[str] = None) -> Dict[str, Any]:
         """Inspect Ollama model capabilities (vision vs text-only, context window) via POST /api/show."""
@@ -119,7 +133,8 @@ class ModelRegistry:
             resp = requests.post(
                 f"{url}/api/show",
                 json={"model": model_name},
-                timeout=1.0,
+                proxies=NO_PROXY_OVERRIDES,
+                timeout=0.5,
             )
             if resp.status_code == 200:
                 payload = resp.json() if resp.content else {}
@@ -162,7 +177,7 @@ class ModelRegistry:
         url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
         running: List[Dict[str, Any]] = []
         try:
-            resp = requests.get(f"{url}/api/ps", timeout=0.6)
+            resp = requests.get(f"{url}/api/ps", proxies=NO_PROXY_OVERRIDES, timeout=0.4)
             if resp.status_code == 200:
                 for item in resp.json().get("models", []):
                     vram_bytes = int(item.get("size_vram") or 0)
@@ -177,28 +192,42 @@ class ModelRegistry:
         return running
 
     @staticmethod
-    def get_ollama_models() -> List[Dict[str, Any]]:
-        """Query live local Ollama daemon for installed models using fast loopback REST."""
+    def get_ollama_models(include_details: bool = True) -> List[Dict[str, Any]]:
+        """Query live local Ollama daemon for installed models using fast proxy-free loopback REST."""
         models: List[Dict[str, Any]] = []
         base_url = settings.OLLAMA_BASE_URL.rstrip('/')
 
-        running_names = set()
         try:
-            running_names = {m.get("name") for m in ModelRegistry.get_running_ollama_models(base_url) if m.get("name")}
-        except Exception:
-            running_names = set()
-
-        try:
-            resp = requests.get(f"{base_url}/api/tags", timeout=0.6)
+            resp = requests.get(f"{base_url}/api/tags", proxies=NO_PROXY_OVERRIDES, timeout=0.4)
             if resp.status_code == 200:
-                data = resp.json()
-                for item in data.get("models", []):
+                raw_items = resp.json().get("models", [])
+                running_names: set = set()
+                inspected_map: Dict[str, Dict[str, Any]] = {}
+                if include_details and raw_items:
+                    item_names = [it.get("name") for it in raw_items if it.get("name")]
+                    with ThreadPoolExecutor(max_workers=min(5, len(item_names) + 1)) as pool:
+                        ps_fut = pool.submit(ModelRegistry.get_running_ollama_models, base_url)
+                        show_futs = {
+                            name: pool.submit(ModelRegistry.inspect_ollama_model, name, base_url)
+                            for name in item_names
+                        }
+                        try:
+                            running_names = {m.get("name") for m in ps_fut.result(timeout=0.8) if m.get("name")}
+                        except Exception:
+                            running_names = set()
+                        for name, fut in show_futs.items():
+                            try:
+                                inspected_map[name] = fut.result(timeout=0.8)
+                            except Exception:
+                                inspected_map[name] = {}
+
+                for item in raw_items:
                     name = item.get("name")
                     size_bytes = item.get("size", 0)
                     size_mb = round(size_bytes / (1024 * 1024), 1)
                     size_str = f"{round(size_mb / 1024, 2)} GB" if size_mb >= 1024 else f"{size_mb} MB"
                     details = item.get("details", {})
-                    inspected = ModelRegistry.inspect_ollama_model(name, base_url=base_url) if name else {}
+                    inspected = inspected_map.get(name, {}) if name else {}
                     models.append({
                         "name": name,
                         "id": item.get("digest", "")[:12],
@@ -216,13 +245,13 @@ class ModelRegistry:
                         "capabilities": inspected.get("capabilities", []),
                     })
                 return models
-        except requests.ConnectionError:
+        except (requests.ConnectionError, requests.Timeout):
             return []
         except Exception as e:
             logger.debug(f"Ollama REST API query failed: {e}")
 
         try:
-            result = subprocess.run(["ollama", "list"], capture_output=True, text=True, check=True, timeout=0.8)
+            result = subprocess.run(["ollama", "list"], capture_output=True, text=True, check=True, timeout=0.6)
             lines = result.stdout.strip().split('\n')[1:]
             for line in lines:
                 if line.strip():
@@ -237,7 +266,7 @@ class ModelRegistry:
                             "is_local": True,
                             "daemon_running": True,
                             "supports_vision": _infer_vision_hint(parts[0]),
-                            "loaded_in_vram": parts[0] in running_names,
+                            "loaded_in_vram": False,
                         })
         except Exception:
             pass
@@ -312,7 +341,7 @@ class ModelRegistry:
         models: List[Dict[str, Any]] = []
         base_url = settings.LM_STUDIO_BASE_URL.rstrip('/')
         try:
-            resp = requests.get(f"{base_url}/models", timeout=0.4)
+            resp = requests.get(f"{base_url}/models", proxies=NO_PROXY_OVERRIDES, timeout=0.35)
             if resp.status_code == 200:
                 data = resp.json()
                 for item in data.get("data", []):
@@ -343,6 +372,8 @@ class ModelRegistry:
         Propagates explicit authentication errors (HTTP 401/403) honestly.
         """
         prov = provider.lower()
+        if prov in ("custom_openai", "custom-openai"):
+            prov = "openai_compatible"
         if prov not in CLOUD_PROVIDER_META:
             return {"provider": prov, "models": [], "live": False, "configured": False, "valid": False}
 
@@ -366,7 +397,8 @@ class ModelRegistry:
         now = time.time()
         if not force_refresh and cache_key in _CLOUD_MODEL_CACHE:
             cached_at, cached_val = _CLOUD_MODEL_CACHE[cache_key]
-            if (now - cached_at) < _CACHE_TTL_SEC:
+            ttl = _CACHE_TTL_SEC if cached_val.get("live") else _FAIL_CACHE_TTL_SEC
+            if (now - cached_at) < ttl:
                 return cached_val
 
         live_models: List[str] = []
@@ -374,9 +406,11 @@ class ModelRegistry:
         auth_error = False
         error_msg: Optional[str] = None
 
+        sanitize_tls_and_proxy_env()
         try:
             if prov == "gemini":
-                resp = requests.get(
+                resp = call_with_cloud_resilience(
+                    requests.get,
                     "https://generativelanguage.googleapis.com/v1beta/models",
                     headers={"x-goog-api-key": key_to_use},
                     timeout=3.0,
@@ -437,7 +471,8 @@ class ModelRegistry:
                         "error": "Base URL is required for custom OpenAI-compatible provider.",
                     }
                 resolved_base = resolved_base.rstrip("/")
-                resp = requests.get(
+                resp = call_with_cloud_resilience(
+                    requests.get,
                     f"{resolved_base}/models",
                     headers={"Authorization": f"Bearer {key_to_use}"},
                     timeout=3.0,
@@ -462,7 +497,8 @@ class ModelRegistry:
                 else:
                     error_msg = f"{prov} HTTP {resp.status_code}"
             elif prov == "anthropic":
-                resp = requests.get(
+                resp = call_with_cloud_resilience(
+                    requests.get,
                     "https://api.anthropic.com/v1/models",
                     headers={"x-api-key": key_to_use, "anthropic-version": "2023-06-01"},
                     timeout=3.0,
@@ -533,10 +569,37 @@ class ModelRegistry:
     @classmethod
     def get_registry(cls) -> Dict[str, Any]:
         """Returns full model registry including local runtimes, disk manifests, and API-key-backed cloud models."""
-        ollama_models = cls.get_ollama_models()
-        lm_studio_models = cls.get_lm_studio_models()
+        configured_cloud = [
+            prov_id
+            for prov_id, meta in CLOUD_PROVIDER_META.items()
+            if getattr(settings, meta["key_attr"], None)
+        ]
+        discovered_by_prov: Dict[str, Dict[str, Any]] = {}
+
+        with ThreadPoolExecutor(max_workers=max(3, 3 + len(configured_cloud))) as pool:
+            ollama_fut = pool.submit(cls.get_ollama_models)
+            lm_fut = pool.submit(cls.get_lm_studio_models)
+            manifest_fut = pool.submit(cls.get_installed_ollama_manifests)
+            cloud_futs = {prov_id: pool.submit(cls.discover_cloud_models, prov_id) for prov_id in configured_cloud}
+
+            ollama_models = ollama_fut.result()
+            lm_studio_models = lm_fut.result()
+            installed_manifests = manifest_fut.result()
+            for prov_id, fut in cloud_futs.items():
+                try:
+                    discovered_by_prov[prov_id] = fut.result()
+                except Exception as exc:
+                    discovered_by_prov[prov_id] = {
+                        "provider": prov_id,
+                        "models": list(CLOUD_DEFAULT_CATALOG[prov_id]),
+                        "live": False,
+                        "configured": True,
+                        "valid": False,
+                        "auth_error": False,
+                        "error": str(exc),
+                    }
+
         local_models = ollama_models + lm_studio_models
-        installed_manifests = cls.get_installed_ollama_manifests()
 
         cloud_providers: List[Dict[str, Any]] = []
         unified_models: List[Dict[str, Any]] = []
@@ -572,34 +635,34 @@ class ModelRegistry:
             raw_key = getattr(settings, meta["key_attr"], None)
             default_fallback = CLOUD_DEFAULT_CATALOG[prov_id][0] if CLOUD_DEFAULT_CATALOG[prov_id] else None
             default_model = getattr(settings, meta["default_model_attr"], None) or default_fallback
-            discovered = cls.discover_cloud_models(prov_id)
+            if not raw_key:
+                continue
+            discovered = discovered_by_prov.get(prov_id) or cls.discover_cloud_models(prov_id)
             models_list = discovered.get("models", list(CLOUD_DEFAULT_CATALOG[prov_id]))
             if default_model and default_model not in models_list and raw_key:
                 models_list = [default_model] + models_list
 
-            is_conf = bool(raw_key)
-            if is_conf:
-                cloud_providers.append({
+            cloud_providers.append({
+                "provider": prov_id,
+                "name": meta["name"],
+                "default_model": default_model,
+                "selected_model": default_model,
+                "is_configured": True,
+                "key_masked": _mask_key(raw_key),
+                "live_discovered": discovered.get("live", False),
+                "auth_error": discovered.get("auth_error", False),
+                "error": discovered.get("error"),
+                "available_models": models_list,
+            })
+            for model_id in models_list:
+                unified_models.append({
+                    "name": model_id,
                     "provider": prov_id,
-                    "name": meta["name"],
-                    "default_model": default_model,
-                    "selected_model": default_model,
-                    "is_configured": True,
-                    "key_masked": _mask_key(raw_key),
-                    "live_discovered": discovered.get("live", False),
-                    "auth_error": discovered.get("auth_error", False),
-                    "error": discovered.get("error"),
-                    "available_models": models_list,
+                    "provider_name": meta["name"],
+                    "is_local": False,
+                    "available": True,
+                    "supports_vision": prov_id in ("gemini", "openai", "anthropic"),
                 })
-                for model_id in models_list:
-                    unified_models.append({
-                        "name": model_id,
-                        "provider": prov_id,
-                        "provider_name": meta["name"],
-                        "is_local": False,
-                        "available": True,
-                        "supports_vision": prov_id in ("gemini", "openai", "anthropic"),
-                    })
 
         active_provider = settings.AI_PROVIDER.lower()
         active_model: Optional[str] = None

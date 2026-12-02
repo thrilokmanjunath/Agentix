@@ -230,6 +230,57 @@ def complete_desktop_onboarding(
     }
 
 
+@router.post("/auth/desktop/quick-login")
+def desktop_quick_login(request: Request, db: Session = Depends(get_db)):
+    """Seamless local-operator sign-in strictly for native desktop mode protected by X-Agentix-Token."""
+    if os.getenv("AGENTIX_DESKTOP_MODE", "").lower() != "true":
+        raise HTTPException(status_code=403, detail="Desktop quick login is disabled outside desktop runtime.")
+
+    user = (
+        db.query(User)
+        .filter(~User.id.in_(["guest_user", "default-user"]), User.is_active == True)
+        .order_by((User.role == "admin").desc(), User.created_at.asc())
+        .first()
+    )
+    if not user:
+        user = User(
+            email="operator@agentix.local",
+            full_name="Local Operator",
+            hashed_password=get_password_hash(secrets.token_urlsafe(24)),
+            role="admin",
+            is_active=True,
+            onboarding_completed=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    elif not user.onboarding_completed or not db.query(User).filter(User.role == "admin", User.is_active == True).first():
+        user.onboarding_completed = True
+        if not db.query(User).filter(User.role == "admin", User.is_active == True).first():
+            user.role = "admin"
+        db.commit()
+        db.refresh(user)
+
+    ws = db.query(Workspace).filter(Workspace.owner_id == user.id).first()
+    if not ws:
+        db.add(Workspace(name="Institutional Workspace", owner_id=user.id))
+        db.commit()
+
+    record_user_session(db, user.id, request=request)
+    access_token = create_access_token(data={"sub": user.id, "email": user.email, "role": user.role})
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "role": user.role,
+            "full_name": user.full_name,
+            "onboarding_completed": True,
+        },
+    }
+
+
 @router.get("/platform/users/profile")
 def get_desktop_profile(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == current_user.id).first() or current_user
@@ -298,6 +349,8 @@ def update_desktop_profile(
 
 @router.get("/platform/users/settings")
 def get_desktop_user_settings(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from core.services.llm_service import get_masked_ai_config
+
     us = db.query(UserSettings).filter(UserSettings.user_id == current_user.id).first()
     extra = {}
     if us and us.extra_json:
@@ -307,11 +360,12 @@ def get_desktop_user_settings(current_user: User = Depends(get_current_user), db
             extra = {}
 
     key_status = credential_store.get_masked_status()
+    ai_cfg = get_masked_ai_config()
     return {
-        "llmProvider": (us.llm_provider if us else "ollama") or "ollama",
-        "theme": (us.theme if us else "alabaster") or "alabaster",
-        "inferenceMode": extra.get("inferenceMode", "local"),
-        "ollamaBaseUrl": extra.get("ollamaBaseUrl", "http://127.0.0.1:11434"),
+        "llmProvider": (us.llm_provider if us and us.llm_provider else ai_cfg.get("ai_provider")) or "ollama",
+        "theme": (us.theme if us else "system") or "system",
+        "inferenceMode": extra.get("inferenceMode") or ai_cfg.get("inference_mode") or "local",
+        "ollamaBaseUrl": extra.get("ollamaBaseUrl") or ai_cfg.get("ollama_base_url") or "http://127.0.0.1:11434",
         "webhookEndpoint": extra.get("webhookEndpoint", ""),
         "apiKey": key_status.get("openai", {}).get("masked", ""),
         "hasKey": bool(key_status.get("openai", {}).get("configured")),
@@ -325,6 +379,8 @@ def update_desktop_user_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from core.services.llm_service import save_runtime_ai_config
+
     us = db.query(UserSettings).filter(UserSettings.user_id == current_user.id).first()
     if not us:
         us = UserSettings(user_id=current_user.id)
@@ -337,20 +393,33 @@ def update_desktop_user_settings(
         except Exception:
             extra = {}
 
+    runtime_updates: Dict[str, Any] = {}
     if req.llmProvider:
-        us.llm_provider = req.llmProvider.strip().lower()
+        norm_prov = req.llmProvider.strip().lower()
+        us.llm_provider = norm_prov
+        runtime_updates["ai_provider"] = norm_prov
     if req.theme:
         us.theme = req.theme.strip()
     if req.inferenceMode:
-        extra["inferenceMode"] = req.inferenceMode.strip().lower()
+        norm_mode = req.inferenceMode.strip().lower()
+        extra["inferenceMode"] = norm_mode
+        runtime_updates["inference_mode"] = norm_mode
     if req.ollamaBaseUrl:
-        extra["ollamaBaseUrl"] = req.ollamaBaseUrl.strip()
+        clean_url = req.ollamaBaseUrl.strip()
+        extra["ollamaBaseUrl"] = clean_url
+        runtime_updates["ollama_base_url"] = clean_url
     if req.webhookEndpoint is not None:
         extra["webhookEndpoint"] = req.webhookEndpoint.strip()
 
     us.extra_json = json.dumps(extra)
     us.openai_api_key = None  # Explicitly clear legacy column; secrets reside solely in OS Keychain
     db.commit()
+
+    if runtime_updates:
+        try:
+            save_runtime_ai_config(runtime_updates)
+        except Exception:
+            pass
     return {"success": True}
 
 

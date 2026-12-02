@@ -6,10 +6,19 @@ import { ensureDesktopReady, isDesktopApp } from '@/lib/desktop';
 
 const backendAxios = axios.create();
 backendAxios.interceptors.request.use(async (config) => {
+  let desktopInfo: Awaited<ReturnType<typeof ensureDesktopReady>> = null;
   if (isDesktopApp()) {
-    await ensureDesktopReady();
+    desktopInfo = await ensureDesktopReady();
   }
-  const base = getClientBackendBase();
+  const base =
+    desktopInfo?.port && desktopInfo.port > 0
+      ? `http://127.0.0.1:${desktopInfo.port}`
+      : getClientBackendBase();
+  if (isDesktopApp() && !base) {
+    throw new Error(
+      desktopInfo?.last_error || 'Local Agentix backend engine is unavailable. Please restart the desktop backend.'
+    );
+  }
   if (config.url && !config.url.startsWith('http')) {
     config.url = `${base}${config.url.startsWith('/') ? '' : '/'}${config.url}`;
   }
@@ -18,11 +27,11 @@ backendAxios.interceptors.request.use(async (config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
-  if (typeof window !== 'undefined') {
-    const desktopToken = sessionStorage.getItem('agentix_desktop_token');
-    if (desktopToken) {
-      config.headers['X-Agentix-Token'] = desktopToken;
-    }
+  const desktopToken =
+    desktopInfo?.token ||
+    (typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') : null);
+  if (desktopToken) {
+    config.headers['X-Agentix-Token'] = desktopToken;
   }
   return config;
 });
@@ -388,15 +397,19 @@ export const usePlatformStore = create<PlatformState>()(
 
         let attempt = 0;
         let success = false;
+        let lastChunkError: unknown = null;
         while (attempt < MAX_RETRIES && !success) {
           try {
-            await backendAxios.post('/api/v1/dataset/upload/chunk', formData, {
-              headers: { 'Content-Type': 'multipart/form-data' },
-            });
+            await backendAxios.post('/api/v1/dataset/upload/chunk', formData);
             success = true;
-          } catch {
+          } catch (chunkErr: unknown) {
+            lastChunkError = chunkErr;
             attempt++;
-            if (attempt >= MAX_RETRIES) throw new Error(`Failed to upload chunk ${chunkIndex} after ${MAX_RETRIES} attempts`);
+            if (attempt >= MAX_RETRIES) {
+              const errAny = lastChunkError as { response?: { data?: { detail?: string } }; message?: string };
+              const detail = errAny?.response?.data?.detail || errAny?.message || 'Unknown upload error';
+              throw new Error(`Failed to upload chunk ${chunkIndex} after ${MAX_RETRIES} attempts: ${detail}`);
+            }
             await new Promise(res => setTimeout(res, 1000 * attempt)); // exponential backoff
           }
         }
@@ -431,7 +444,11 @@ export const usePlatformStore = create<PlatformState>()(
       set({ workflowState: 'Processing' });
       return { job_id, dataset_name };
     } catch (err: any) {
-      const errorDetail = err.response?.data?.detail || err.message || String(err);
+      const rawDetail = err.response?.data?.detail || err.message || String(err);
+      const errorDetail =
+        rawDetail === 'Network Error' || rawDetail === 'Load failed'
+          ? 'Network connection interrupted while communicating with local Agentix backend. Please retry or verify the desktop engine is running.'
+          : rawDetail;
       set({ error: typeof errorDetail === 'string' ? errorDetail : JSON.stringify(errorDetail), isLoading: false, workflowState: 'Failed' });
       return null;
     }

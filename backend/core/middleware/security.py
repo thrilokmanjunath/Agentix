@@ -1,16 +1,51 @@
 import json
+import os
+import secrets
 import time
 import weakref
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
-SECURITY_HEADERS = [
+BASE_SECURITY_HEADERS = [
     (b"x-content-type-options", b"nosniff"),
     (b"x-frame-options", b"DENY"),
     (b"x-xss-protection", b"1; mode=block"),
+]
+
+WEB_TRANSPORT_HEADERS = [
     (b"strict-transport-security", b"max-age=31536000; includeSubDomains"),
     (b"content-security-policy", b"default-src 'self'"),
 ]
+
+SECURITY_HEADERS = BASE_SECURITY_HEADERS + WEB_TRANSPORT_HEADERS
+
+
+def _is_allowed_loopback_or_desktop_origin(origin: str) -> bool:
+    if not origin:
+        return False
+    if origin in ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"):
+        return True
+    if origin.startswith(("http://127.0.0.1:", "http://localhost:", "https://127.0.0.1:", "https://localhost:")):
+        return True
+    if origin in ("http://127.0.0.1", "http://localhost", "https://localhost"):
+        return True
+    allowed_env = os.getenv("ALLOWED_ORIGINS", "")
+    if allowed_env:
+        allowed_set = {o.strip() for o in allowed_env.split(",") if o.strip()}
+        if origin in allowed_set:
+            return True
+    return False
+
+
+def _cors_headers_for_scope(scope) -> List[Tuple[bytes, bytes]]:
+    headers = dict(scope.get("headers") or [])
+    origin = headers.get(b"origin", b"").decode("utf-8", errors="ignore").strip()
+    if _is_allowed_loopback_or_desktop_origin(origin):
+        return [
+            (b"access-control-allow-origin", origin.encode("utf-8")),
+            (b"access-control-allow-credentials", b"true"),
+        ]
+    return []
 
 
 class TenantTokenBucketLimiter:
@@ -126,6 +161,16 @@ class SecurityMiddleware:
         self._requests[ip].append(now)
         return False
 
+    def _is_validated_desktop_loopback(self, scope) -> bool:
+        if os.getenv("AGENTIX_DESKTOP_MODE", "").lower() != "true":
+            return False
+        expected_tok = os.getenv("AGENTIX_SESSION_TOKEN", "").strip()
+        if not expected_tok:
+            return False
+        headers = dict(scope.get("headers") or [])
+        incoming = headers.get(b"x-agentix-token", b"").decode("utf-8", errors="ignore").strip()
+        return bool(incoming and secrets.compare_digest(incoming, expected_tok))
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -134,6 +179,9 @@ class SecurityMiddleware:
         headers = dict(scope.get("headers") or [])
         path = scope.get("path", "")
         tenant_id = self._get_tenant_id(scope)
+        is_desktop_loopback = self._is_validated_desktop_loopback(scope)
+        is_desktop_env = os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true"
+        cors_headers = _cors_headers_for_scope(scope)
 
         # 1. Request Size Limits (100 MB for uploads, 50 MB for standard endpoints)
         content_length = headers.get(b"content-length")
@@ -149,51 +197,54 @@ class SecurityMiddleware:
             await send({
                 "type": "http.response.start",
                 "status": 413,
-                "headers": [(b"content-type", b"application/json")],
+                "headers": [(b"content-type", b"application/json")] + cors_headers,
             })
             await send({"type": "http.response.body", "body": body})
             return
 
-        # 2. Rate Limiting Enforcement (Sliding Window per IP)
-        client_ip = self._get_client_ip(scope)
-        if self._is_rate_limited(client_ip, path):
-            body = json.dumps({
-                "detail": "Too Many Requests. Rate limit exceeded. Please retry later."
-            }).encode()
-            await send({
-                "type": "http.response.start",
-                "status": 429,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"retry-after", b"60")
-                ],
-            })
-            await send({"type": "http.response.body", "body": body})
-            return
+        if not is_desktop_loopback:
+            # 2. Rate Limiting Enforcement (Sliding Window per IP)
+            client_ip = self._get_client_ip(scope)
+            if self._is_rate_limited(client_ip, path):
+                body = json.dumps({
+                    "detail": "Too Many Requests. Rate limit exceeded. Please retry later."
+                }).encode()
+                await send({
+                    "type": "http.response.start",
+                    "status": 429,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"retry-after", b"60")
+                    ] + cors_headers,
+                })
+                await send({"type": "http.response.body", "body": body})
+                return
 
-        # 3. Tenant-Scoped Token Bucket Governance
-        allowed, retry_after = self.tenant_limiter.consume(tenant_id)
-        if not allowed:
-            body = json.dumps({
-                "detail": f"Tenant '{tenant_id}' request rate quota exceeded.",
-                "tenant_id": tenant_id,
-                "retry_after_seconds": round(retry_after, 2)
-            }).encode()
-            await send({
-                "type": "http.response.start",
-                "status": 429,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"retry-after", str(int(retry_after) + 1).encode()),
-                    (b"x-agentix-tenant-id", tenant_id.encode())
-                ],
-            })
-            await send({"type": "http.response.body", "body": body})
-            return
+            # 3. Tenant-Scoped Token Bucket Governance
+            allowed, retry_after = self.tenant_limiter.consume(tenant_id)
+            if not allowed:
+                body = json.dumps({
+                    "detail": f"Tenant '{tenant_id}' request rate quota exceeded.",
+                    "tenant_id": tenant_id,
+                    "retry_after_seconds": round(retry_after, 2)
+                }).encode()
+                await send({
+                    "type": "http.response.start",
+                    "status": 429,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"retry-after", str(int(retry_after) + 1).encode()),
+                        (b"x-agentix-tenant-id", tenant_id.encode())
+                    ] + cors_headers,
+                })
+                await send({"type": "http.response.body", "body": body})
+                return
+
+        headers_to_append = BASE_SECURITY_HEADERS if is_desktop_env else SECURITY_HEADERS
 
         async def send_with_security_headers(message):
             if message["type"] == "http.response.start":
-                resp_headers = list(message.get("headers", [])) + SECURITY_HEADERS
+                resp_headers = list(message.get("headers", [])) + headers_to_append
                 resp_headers.append((b"x-agentix-tenant-id", tenant_id.encode()))
                 message["headers"] = resp_headers
             await send(message)

@@ -1,9 +1,10 @@
 'use client';
 
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { loginWithCredentials } from '@/app/actions/auth';
+import { quickDesktopLoginAction } from '@/lib/authDesktopActions';
 import {
   ArrowRight,
   AlertCircle,
@@ -14,6 +15,7 @@ import {
   EyeOff,
   Loader2,
   UserPlus,
+  Laptop,
 } from 'lucide-react';
 import Link from 'next/link';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -25,6 +27,7 @@ import { isDesktopApp } from '@/lib/desktop';
 import { setStoredDesktopSession } from '@/lib/desktopNextAuthShim';
 
 const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === 'true';
+const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function LoginFormContent() {
   const { update: updateSession } = useSession();
@@ -37,6 +40,7 @@ function LoginFormContent() {
   const [password, setPassword] = useState(DEMO_MODE ? 'admin123' : '');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(false);
   const [pending2fa, setPending2fa] = useState<{ ticket: string; email: string } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(
     initialError === 'InvalidCredentials' || initialError === 'CredentialsSignin'
@@ -47,6 +51,30 @@ function LoginFormContent() {
       ? 'Authentication failed. Please try again.'
       : null
   );
+
+  useEffect(() => {
+    setIsDesktop(isDesktopApp());
+  }, []);
+
+  const handleQuickDesktopLogin = async () => {
+    if (isLoading) return;
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const redirectTo = searchParams.get('redirect') || '/dashboard';
+      const res = await quickDesktopLoginAction(redirectTo);
+      if (!res.success) {
+        setErrorMessage(res.error || 'Could not start local desktop session.');
+        setIsLoading(false);
+        return;
+      }
+      await updateSession().catch(() => {});
+      window.location.assign(res.redirectTo || redirectTo);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to reach local Agentix backend.');
+      setIsLoading(false);
+    }
+  };
 
   const handleModeSwitch = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
@@ -61,6 +89,11 @@ function LoginFormContent() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !password.trim() || isLoading) return;
+
+    if (!EMAIL_FORMAT_REGEX.test(email.trim())) {
+      setErrorMessage('Please enter a valid email with a domain (e.g., name@organization.com or operator@agentix.local).');
+      return;
+    }
 
     setIsLoading(true);
     setErrorMessage(null);
@@ -88,9 +121,12 @@ function LoginFormContent() {
 
         const regData = await regRes.json().catch(() => ({}));
         if (!regRes.ok) {
+          const detailMsg = Array.isArray(regData?.detail)
+            ? regData.detail.map((d: any) => d?.msg).filter(Boolean).join('; ')
+            : regData?.detail;
           setErrorMessage(
             regData?.error ||
-              regData?.detail ||
+              detailMsg ||
               'Could not create account. Please verify your details and try again.'
           );
           setIsLoading(false);
@@ -103,7 +139,8 @@ function LoginFormContent() {
             name: regData.user.full_name || name.trim() || regData.user.email?.split('@')[0],
             role: (regData.user.role || 'user').toUpperCase(),
           });
-          window.location.href = redirectTo;
+          await updateSession().catch(() => {});
+          window.location.assign(redirectTo);
           return;
         }
       }
@@ -122,8 +159,12 @@ function LoginFormContent() {
         await updateSession().catch(() => {});
         window.location.assign(res.redirectTo || redirectTo);
       }
-    } catch {
-      setErrorMessage('An unexpected error occurred during authentication. Please retry.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : 'An unexpected error occurred during authentication. Please retry.'
+      );
       setIsLoading(false);
     }
   };
@@ -247,6 +288,20 @@ function LoginFormContent() {
                     <AlertCircle size={15} className="shrink-0" />
                     <span>{errorMessage}</span>
                   </div>
+                )}
+
+                {/* Desktop Local Operator One-Click Sign-In */}
+                {isDesktop && (
+                  <button
+                    type="button"
+                    onClick={handleQuickDesktopLogin}
+                    disabled={isLoading}
+                    className="w-full py-2.5 px-4 rounded-xl border border-[var(--accent-primary)]/40 bg-[var(--accent-soft-alpha)] hover:bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    <Laptop size={15} />
+                    <span>Continue as Local Desktop Operator</span>
+                    <ArrowRight size={13} />
+                  </button>
                 )}
 
                 {/* Google Sign-In Button */}

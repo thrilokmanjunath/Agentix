@@ -88,9 +88,16 @@ app.add_middleware(EnterpriseProfilerMiddleware, slow_threshold_ms=500.0)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(SecurityMiddleware, rate_limit=200)
 
-allowed_origins_str = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001")
+allowed_origins_str = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001,tauri://localhost,http://tauri.localhost,https://tauri.localhost",
+)
 origins = [origin.strip().rstrip("/") for origin in allowed_origins_str.split(",") if origin.strip()]
-allowed_origin_regex = os.getenv("ALLOWED_ORIGIN_REGEX") or None
+allowed_origin_regex = os.getenv("ALLOWED_ORIGIN_REGEX") or (
+    r"^(https?://(127\.0\.0\.1|localhost|tauri\.localhost)(:\d+)?|tauri://localhost)$"
+    if os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true"
+    else None
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -98,7 +105,7 @@ app.add_middleware(
     allow_origin_regex=allowed_origin_regex,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Agentix-Token"],
+    allow_headers=["*"],
 )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)

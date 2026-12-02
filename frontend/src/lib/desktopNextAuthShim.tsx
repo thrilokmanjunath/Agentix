@@ -116,8 +116,10 @@ export function DesktopSessionProvider({ children }: { children: React.ReactNode
       setStatus('authenticated');
       return synced;
     }
-    setSession(null);
-    setStatus('unauthenticated');
+    if (!getStoredDesktopJwt()) {
+      setSession(null);
+      setStatus('unauthenticated');
+    }
     return null;
   }, []);
 

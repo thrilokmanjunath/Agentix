@@ -64,7 +64,7 @@ export async function getDesktopInfo(): Promise<DesktopInfo | null> {
     if (typeof window !== 'undefined') {
       const storedPort = sessionStorage.getItem('agentix_desktop_port');
       const storedToken = sessionStorage.getItem('agentix_desktop_token');
-      if (storedPort && storedToken) {
+      if (storedPort && storedToken && parseInt(storedPort, 10) > 0) {
         return {
           port: parseInt(storedPort, 10),
           token: storedToken,
@@ -75,7 +75,7 @@ export async function getDesktopInfo(): Promise<DesktopInfo | null> {
           restart_count: 0,
           last_error: null,
           platform: 'desktop',
-          version: '1.0.0',
+          version: '1.0.3',
         };
       }
     }

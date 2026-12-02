@@ -160,6 +160,8 @@ export default function SettingsPage() {
       inferenceMode: cfg.inference_mode || data.inference_mode || prev.inferenceMode,
       allowCloudFallback: Boolean(cfg.allow_cloud_fallback ?? data.allow_cloud_fallback),
       ollamaBaseUrl: cfg.ollama_base_url || prev.ollamaBaseUrl,
+      customBaseUrl: cfg.openai_compatible_base_url || prev.customBaseUrl,
+      customModel: cfg.openai_compatible_model || prev.customModel,
     }));
   };
 
@@ -457,6 +459,9 @@ export default function SettingsPage() {
     if (res.ok) {
       const json = await res.json();
       hydrateFromBackendStatus(json.data);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('agentix-ai-config-changed'));
+      }
       return json.data;
     }
     return null;
@@ -502,6 +507,8 @@ export default function SettingsPage() {
           ? settings.apiKey
           : providerId === 'anthropic'
           ? settings.anthropicKey
+          : providerId === 'openai_compatible'
+          ? settings.customKey
           : undefined;
 
       const res = await backendFetch('/api/v1/platform/ai/models/discover', {
@@ -510,7 +517,10 @@ export default function SettingsPage() {
         body: JSON.stringify({
           provider: providerId,
           api_key: suppliedKey && !suppliedKey.includes('...') ? suppliedKey.trim() : undefined,
-          base_url: settings.ollamaBaseUrl || undefined,
+          base_url:
+            providerId === 'openai_compatible'
+              ? settings.customBaseUrl.trim() || undefined
+              : settings.ollamaBaseUrl || undefined,
           force_refresh: true,
         }),
       });
@@ -548,13 +558,18 @@ export default function SettingsPage() {
           ? settings.apiKey
           : provider === 'anthropic'
           ? settings.anthropicKey
+          : provider === 'openai_compatible'
+          ? settings.customKey
           : undefined;
       const res = await backendFetch('/api/v1/platform/ai/test-connection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           provider,
-          base_url: settings.ollamaBaseUrl || undefined,
+          base_url:
+            provider === 'openai_compatible'
+              ? settings.customBaseUrl.trim() || undefined
+              : settings.ollamaBaseUrl || undefined,
           api_key: suppliedKey && !suppliedKey.includes('...') ? suppliedKey.trim() : undefined,
         })
       });
@@ -1268,6 +1283,7 @@ export default function SettingsPage() {
                               if (st.ok) {
                                 const j = await st.json();
                                 hydrateFromBackendStatus(j.data);
+                                window.dispatchEvent(new Event('agentix-ai-config-changed'));
                               }
                             } catch (err: any) {
                               if (err?.name !== 'AbortError') {
@@ -1354,6 +1370,7 @@ export default function SettingsPage() {
                                   if (st.ok) {
                                     const j = await st.json();
                                     hydrateFromBackendStatus(j.data);
+                                    window.dispatchEvent(new Event('agentix-ai-config-changed'));
                                   }
                                 }
                               }}
@@ -1446,33 +1463,67 @@ export default function SettingsPage() {
                                 }));
                                 return;
                               }
-                              const saveRes = await backendFetch(`/api/v1/platform/ai/keys/${item.prov}`, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ api_key: raw }),
-                              });
-                              const testRes = await backendFetch('/api/v1/platform/ai/test-connection', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ provider: item.prov, api_key: raw }),
-                              });
-                              const testData = testRes.ok ? (await testRes.json())?.data : null;
-                              if (saveRes.ok && testData?.status === 'invalid_key') {
-                                setKeyStatusMsg((p) => ({
-                                  ...p,
-                                  [item.prov]: { ok: false, msg: testData.error || 'Provider rejected API key (HTTP 401/403).' },
-                                }));
-                              } else if (saveRes.ok) {
+                              try {
+                                const saveRes = await backendFetch(`/api/v1/platform/ai/keys/${item.prov}`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ api_key: raw }),
+                                });
+                                const saveJson = await saveRes.json().catch(() => ({}));
+                                if (!saveRes.ok) {
+                                  setKeyStatusMsg((p) => ({
+                                    ...p,
+                                    [item.prov]: { ok: false, msg: saveJson?.detail || `Save failed (HTTP ${saveRes.status})` },
+                                  }));
+                                  return;
+                                }
+
+                                const testRes = await backendFetch('/api/v1/platform/ai/test-connection', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ provider: item.prov, api_key: raw }),
+                                });
+                                const testData = testRes.ok ? (await testRes.json().catch(() => ({})))?.data : null;
+                                if (testData?.status === 'invalid_key') {
+                                  setKeyStatusMsg((p) => ({
+                                    ...p,
+                                    [item.prov]: { ok: false, msg: testData.error || 'Provider rejected API key (HTTP 401/403).' },
+                                  }));
+                                  return;
+                                }
+
                                 handleChange(item.field, '');
+                                const discoveredModels: string[] = Array.isArray(testData?.models) ? testData.models : [];
+                                const firstModel = discoveredModels[0] || providerModels[item.prov]?.[0] || '';
+                                const hasLocalModels = Boolean((aiStatus?.local_ollama_models || []).length > 0);
+                                let activatedNote = '';
+                                if (!hasLocalModels || settings.inferenceMode === 'local') {
+                                  await persistBackendAiConfig({
+                                    llmProvider: item.prov,
+                                    activeModel: firstModel || settings.activeModel,
+                                    inferenceMode: 'auto',
+                                    allowCloudFallback: true,
+                                    [item.field]: '',
+                                  });
+                                  activatedNote = firstModel ? ` • Active: ${firstModel}` : '';
+                                } else {
+                                  const st = await backendFetch('/api/v1/platform/ai/status');
+                                  if (st.ok) hydrateFromBackendStatus((await st.json()).data);
+                                  window.dispatchEvent(new Event('agentix-ai-config-changed'));
+                                }
+
                                 setKeyStatusMsg((p) => ({
                                   ...p,
                                   [item.prov]: {
                                     ok: true,
-                                    msg: `Saved to Keychain${testData?.models?.length ? ` • ${testData.models.length} models` : ''}`,
+                                    msg: `Saved to Keychain${discoveredModels.length ? ` • ${discoveredModels.length} models` : ''}${activatedNote}`,
                                   },
                                 }));
-                                const st = await backendFetch('/api/v1/platform/ai/status');
-                                if (st.ok) hydrateFromBackendStatus((await st.json()).data);
+                              } catch (err: any) {
+                                setKeyStatusMsg((p) => ({
+                                  ...p,
+                                  [item.prov]: { ok: false, msg: err?.message || 'Unable to verify and save API key.' },
+                                }));
                               }
                             }}
                           >
@@ -1483,16 +1534,30 @@ export default function SettingsPage() {
                               variant="outline"
                               size="sm"
                               onClick={async () => {
-                                const delRes = await backendFetch(`/api/v1/platform/ai/keys/${item.prov}`, {
-                                  method: 'DELETE',
-                                });
-                                if (delRes.ok) {
+                                try {
+                                  const delRes = await backendFetch(`/api/v1/platform/ai/keys/${item.prov}`, {
+                                    method: 'DELETE',
+                                  });
+                                  const delJson = await delRes.json().catch(() => ({}));
+                                  if (!delRes.ok) {
+                                    setKeyStatusMsg((p) => ({
+                                      ...p,
+                                      [item.prov]: { ok: false, msg: delJson?.detail || 'Failed to delete key.' },
+                                    }));
+                                    return;
+                                  }
                                   setKeyStatusMsg((p) => ({
                                     ...p,
                                     [item.prov]: { ok: true, msg: 'Credential deleted from OS Keychain.' },
                                   }));
                                   const st = await backendFetch('/api/v1/platform/ai/status');
                                   if (st.ok) hydrateFromBackendStatus((await st.json()).data);
+                                  window.dispatchEvent(new Event('agentix-ai-config-changed'));
+                                } catch (err: any) {
+                                  setKeyStatusMsg((p) => ({
+                                    ...p,
+                                    [item.prov]: { ok: false, msg: err?.message || 'Failed to delete credential.' },
+                                  }));
                                 }
                               }}
                             >
@@ -1514,10 +1579,17 @@ export default function SettingsPage() {
                       </div>
                     ))}
 
-                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
-                      <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                        Custom OpenAI-Compatible Endpoint (Optional)
-                      </label>
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                          Custom OpenAI-Compatible Endpoint (Optional)
+                        </label>
+                        {cfg.has_openai_compatible_key && (
+                          <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                            Stored in Vault ({cfg.openai_compatible_key_masked})
+                          </span>
+                        )}
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <input
                           type="url"
@@ -1541,6 +1613,100 @@ export default function SettingsPage() {
                           className="bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-primary)]"
                         />
                       </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={async () => {
+                            const baseUrl = (settings.customBaseUrl || cfg.openai_compatible_base_url || '').trim();
+                            const modelId = (settings.customModel || cfg.openai_compatible_model || '').trim();
+                            const rawKey = settings.customKey.trim();
+                            if (!baseUrl) {
+                              setKeyStatusMsg((p) => ({
+                                ...p,
+                                openai_compatible: { ok: false, msg: 'Enter an OpenAI-compatible Base URL (e.g. https://api.groq.com/openai/v1).' },
+                              }));
+                              return;
+                            }
+                            try {
+                              if (rawKey && !rawKey.includes('...')) {
+                                const saveKeyRes = await backendFetch('/api/v1/platform/ai/keys/openai_compatible', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ api_key: rawKey }),
+                                });
+                                if (!saveKeyRes.ok) {
+                                  const errJson = await saveKeyRes.json().catch(() => ({}));
+                                  setKeyStatusMsg((p) => ({
+                                    ...p,
+                                    openai_compatible: { ok: false, msg: errJson?.detail || 'Failed to save custom endpoint key.' },
+                                  }));
+                                  return;
+                                }
+                              }
+                              const updated = await persistBackendAiConfig({
+                                llmProvider: 'openai_compatible',
+                                customBaseUrl: baseUrl,
+                                customModel: modelId,
+                                customKey: '',
+                                activeModel: modelId || settings.activeModel,
+                                inferenceMode: 'auto',
+                                allowCloudFallback: true,
+                              });
+                              handleChange('customKey', '');
+                              setKeyStatusMsg((p) => ({
+                                ...p,
+                                openai_compatible: {
+                                  ok: Boolean(updated),
+                                  msg: updated
+                                    ? `Saved & activated custom endpoint${modelId ? ` (${modelId})` : ''}.`
+                                    : 'Failed to update custom endpoint configuration.',
+                                },
+                              }));
+                            } catch (err: any) {
+                              setKeyStatusMsg((p) => ({
+                                ...p,
+                                openai_compatible: { ok: false, msg: err?.message || 'Unable to save custom endpoint.' },
+                              }));
+                            }
+                          }}
+                        >
+                          Save Endpoint & Key
+                        </Button>
+                        {cfg.has_openai_compatible_key && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={async () => {
+                              const delRes = await backendFetch('/api/v1/platform/ai/keys/openai_compatible', {
+                                method: 'DELETE',
+                              });
+                              if (delRes.ok) {
+                                setKeyStatusMsg((p) => ({
+                                  ...p,
+                                  openai_compatible: { ok: true, msg: 'Custom endpoint key deleted from Vault.' },
+                                }));
+                                const st = await backendFetch('/api/v1/platform/ai/status');
+                                if (st.ok) hydrateFromBackendStatus((await st.json()).data);
+                                window.dispatchEvent(new Event('agentix-ai-config-changed'));
+                              }
+                            }}
+                          >
+                            Delete Key
+                          </Button>
+                        )}
+                      </div>
+                      {keyStatusMsg.openai_compatible && (
+                        <div
+                          className={`text-[11px] font-mono ${
+                            keyStatusMsg.openai_compatible.ok
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {keyStatusMsg.openai_compatible.msg}
+                        </div>
+                      )}
                     </div>
                   </CardContent>
                 </Card>

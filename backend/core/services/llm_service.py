@@ -3,6 +3,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -16,6 +18,12 @@ from core.config import settings
 from core.context import current_user_id
 from core.paths import get_repo_root, get_runtime_config_path
 from core.security.credentials import credential_store, mask_secret
+from core.services.http_utils import (
+    NO_PROXY_OVERRIDES,
+    call_with_cloud_resilience,
+    clean_subprocess_env,
+    sanitize_tls_and_proxy_env,
+)
 
 logger = logging.getLogger("agentix_v2")
 
@@ -163,7 +171,78 @@ def load_runtime_ai_config() -> None:
 
 # Load on module import in runtime servers (skip during pytest runs for determinism)
 if not os.getenv("PYTEST_CURRENT_TEST") and "pytest" not in sys.modules:
+    sanitize_tls_and_proxy_env()
     load_runtime_ai_config()
+
+
+def _supports_temperature(model: Optional[str]) -> bool:
+    low = (model or "").strip().lower()
+    return not low.startswith(("o1", "o3", "o4", "gpt-5"))
+
+
+def find_ollama_binary() -> Optional[str]:
+    ollama_bin = shutil.which("ollama")
+    if ollama_bin:
+        return ollama_bin
+    for candidate in (
+        "/opt/homebrew/bin/ollama",
+        "/usr/local/bin/ollama",
+        "/Applications/Ollama.app/Contents/Resources/ollama",
+    ):
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def ensure_ollama_running(wait_seconds: float = 3.5) -> bool:
+    """Return True if Ollama daemon is reachable, starting `ollama serve` locally if installed."""
+    base_url = settings.OLLAMA_BASE_URL.rstrip("/")
+    try:
+        _validate_local_endpoint(base_url)
+    except LLMUnavailableError:
+        return False
+
+    try:
+        r = requests.get(f"{base_url}/api/tags", proxies=NO_PROXY_OVERRIDES, timeout=0.4)
+        if r.status_code == 200:
+            return True
+    except Exception:
+        pass
+
+    if os.getenv("ENVIRONMENT", "development") == "production" and os.getenv("AGENTIX_DESKTOP_MODE", "").lower() != "true":
+        return False
+
+    parsed = urlparse(base_url)
+    if (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+        return False
+
+    ollama_bin = find_ollama_binary()
+    if not ollama_bin:
+        return False
+
+    try:
+        subprocess.Popen(
+            [ollama_bin, "serve"],
+            env=clean_subprocess_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception as exc:
+        logger.warning(f"Failed to start Ollama daemon: {exc}")
+        return False
+
+    deadline = time.monotonic() + max(0.5, wait_seconds)
+    while time.monotonic() < deadline:
+        try:
+            r = requests.get(f"{base_url}/api/tags", proxies=NO_PROXY_OVERRIDES, timeout=0.4)
+            if r.status_code == 200:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.25)
+    return False
 
 
 def save_runtime_ai_config(updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -199,10 +278,24 @@ def save_runtime_ai_config(updates: Dict[str, Any]) -> Dict[str, Any]:
             prov, attr = _KEY_FIELD_MAP[k]
             credential_store.set_secret(prov, stripped)
             setattr(settings, attr, stripped)
+            try:
+                from core.hardware.models import ModelRegistry
+                ModelRegistry.clear_cloud_cache(prov)
+            except Exception:
+                pass
         elif k.endswith("_api_key"):
             continue
         else:
+            if k == "ai_provider" and isinstance(v, str):
+                v = _normalize_provider_name(v)
             merged[k] = v
+
+    if updates.get("openai_compatible_base_url") is not None:
+        try:
+            from core.hardware.models import ModelRegistry
+            ModelRegistry.clear_cloud_cache("openai_compatible")
+        except Exception:
+            pass
 
     prov = str(merged.get("ai_provider") or settings.AI_PROVIDER).lower()
     active_model = updates.get("active_model")
@@ -232,8 +325,15 @@ def save_runtime_ai_config(updates: Dict[str, Any]) -> Dict[str, Any]:
     return get_masked_ai_config()
 
 
+def _normalize_provider_name(provider: str) -> str:
+    clean = (provider or "").strip().lower()
+    if clean in ("custom_openai", "custom-openai", "openai-compatible"):
+        return "openai_compatible"
+    return clean
+
+
 def set_provider_api_key(provider: str, secret: str) -> Dict[str, Any]:
-    prov = provider.strip().lower()
+    prov = _normalize_provider_name(provider)
     attr_map = {p: attr for p, attr in _KEY_FIELD_MAP.values()}
     if prov not in attr_map:
         raise ValueError(f"Unsupported key provider: {provider}")
@@ -242,6 +342,11 @@ def set_provider_api_key(provider: str, secret: str) -> Dict[str, Any]:
         raise ValueError("Invalid API key value.")
     masked = credential_store.set_secret(prov, clean)
     setattr(settings, attr_map[prov], clean)
+    try:
+        from core.hardware.models import ModelRegistry
+        ModelRegistry.clear_cloud_cache(prov)
+    except Exception:
+        pass
     return {
         "provider": prov,
         "configured": True,
@@ -251,12 +356,17 @@ def set_provider_api_key(provider: str, secret: str) -> Dict[str, Any]:
 
 
 def delete_provider_api_key(provider: str) -> Dict[str, Any]:
-    prov = provider.strip().lower()
+    prov = _normalize_provider_name(provider)
     attr_map = {p: attr for p, attr in _KEY_FIELD_MAP.values()}
     if prov not in attr_map:
         raise ValueError(f"Unsupported key provider: {provider}")
     credential_store.delete_secret(prov)
     setattr(settings, attr_map[prov], None)
+    try:
+        from core.hardware.models import ModelRegistry
+        ModelRegistry.clear_cloud_cache(prov)
+    except Exception:
+        pass
     return {
         "provider": prov,
         "configured": False,
@@ -388,7 +498,8 @@ def _generate_ollama(
             resp = requests.post(
                 f"{base_url}/api/chat",
                 json={"model": model, "messages": ollama_msgs, "stream": False},
-                timeout=timeout,
+                proxies=NO_PROXY_OVERRIDES,
+                timeout=(5, timeout),
             )
             resp.raise_for_status()
             text = resp.json().get("message", {}).get("content", "").strip()
@@ -396,7 +507,8 @@ def _generate_ollama(
             resp = requests.post(
                 f"{base_url}/api/generate",
                 json={"model": model, "prompt": prompt, "stream": False},
-                timeout=timeout,
+                proxies=NO_PROXY_OVERRIDES,
+                timeout=(5, timeout),
             )
             resp.raise_for_status()
             text = resp.json().get("response", "").strip()
@@ -439,22 +551,28 @@ def _generate_openai_style(
     provider_label: str,
     messages: Optional[List[Dict[str, str]]] = None,
     images: Optional[List[Dict[str, str]]] = None,
+    is_local: bool = False,
 ) -> str:
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": _openai_style_messages(prompt, messages=messages, images=images),
+        "stream": False,
+    }
+    if _supports_temperature(model):
+        payload["temperature"] = 0.3
     try:
-        resp = requests.post(
-            f"{base_url.rstrip('/')}/chat/completions",
-            headers=headers,
-            json={
-                "model": model,
-                "messages": _openai_style_messages(prompt, messages=messages, images=images),
-                "temperature": 0.3,
-                "stream": False,
-            },
-            timeout=timeout,
-        )
+        req_kw: Dict[str, Any] = {
+            "headers": headers,
+            "json": payload,
+            "timeout": (8, timeout),
+        }
+        if is_local:
+            resp = requests.post(f"{base_url.rstrip('/')}/chat/completions", proxies=NO_PROXY_OVERRIDES, **req_kw)
+        else:
+            resp = call_with_cloud_resilience(requests.post, f"{base_url.rstrip('/')}/chat/completions", **req_kw)
         if not resp.ok:
             api_msg = _extract_api_error(resp) or f"HTTP {resp.status_code} from {provider_label}"
             raise LLMUnavailableError(f"{provider_label} service error: {api_msg}")
@@ -480,7 +598,9 @@ def _generate_lm_studio(
 ) -> str:
     base_url = settings.LM_STUDIO_BASE_URL.rstrip("/")
     _validate_local_endpoint(base_url)
-    return _generate_openai_style(base_url, None, model, prompt, timeout, "LM Studio", messages=messages, images=images)
+    return _generate_openai_style(
+        base_url, None, model, prompt, timeout, "LM Studio", messages=messages, images=images, is_local=True
+    )
 
 
 def _generate_openai(
@@ -549,11 +669,12 @@ def _generate_gemini(
         raise LLMUnavailableError("Google Gemini API key is not configured.")
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        resp = requests.post(
+        resp = call_with_cloud_resilience(
+            requests.post,
             url,
             headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             json=_gemini_payload(prompt, messages=messages, images=images),
-            timeout=timeout,
+            timeout=(8, timeout),
         )
         if not resp.ok:
             api_msg = _extract_api_error(resp) or f"HTTP {resp.status_code} from Gemini API"
@@ -629,7 +750,8 @@ def _generate_anthropic(
     if not api_key:
         raise LLMUnavailableError("Anthropic API key is not configured.")
     try:
-        resp = requests.post(
+        resp = call_with_cloud_resilience(
+            requests.post,
             "https://api.anthropic.com/v1/messages",
             headers={
                 "x-api-key": api_key,
@@ -637,7 +759,7 @@ def _generate_anthropic(
                 "Content-Type": "application/json",
             },
             json=_anthropic_payload(prompt, model=model, messages=messages, images=images, stream=False),
-            timeout=timeout,
+            timeout=(8, timeout),
         )
         if not resp.ok:
             api_msg = _extract_api_error(resp) or f"HTTP {resp.status_code} from Anthropic API"
@@ -801,7 +923,8 @@ def stream_generate(
                 f"{base_url}/api/chat",
                 json={"model": chosen_model, "messages": ollama_msgs, "stream": True},
                 stream=True,
-                timeout=req_timeout,
+                proxies=NO_PROXY_OVERRIDES,
+                timeout=(5, req_timeout),
             ) as resp:
                 resp.raise_for_status()
                 for raw_line in resp.iter_lines(decode_unicode=True):
@@ -837,19 +960,26 @@ def stream_generate(
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        payload_stream: Dict[str, Any] = {
+            "model": chosen_model,
+            "messages": _openai_style_messages(prompt, messages=messages, images=images),
+            "stream": True,
+        }
+        if _supports_temperature(chosen_model):
+            payload_stream["temperature"] = 0.3
         try:
-            with requests.post(
-                f"{base_url}/chat/completions",
-                headers=headers,
-                json={
-                    "model": chosen_model,
-                    "messages": _openai_style_messages(prompt, messages=messages, images=images),
-                    "temperature": 0.3,
-                    "stream": True,
-                },
-                stream=True,
-                timeout=req_timeout,
-            ) as resp:
+            req_kw_stream: Dict[str, Any] = {
+                "headers": headers,
+                "json": payload_stream,
+                "stream": True,
+                "timeout": (8, req_timeout),
+            }
+            ctx_mgr = (
+                requests.post(f"{base_url}/chat/completions", proxies=NO_PROXY_OVERRIDES, **req_kw_stream)
+                if target_provider == "lm_studio"
+                else call_with_cloud_resilience(requests.post, f"{base_url}/chat/completions", **req_kw_stream)
+            )
+            with ctx_mgr as resp:
                 if not resp.ok:
                     raise LLMUnavailableError(_extract_api_error(resp) or f"HTTP {resp.status_code}")
                 for line in resp.iter_lines(decode_unicode=True):
@@ -875,7 +1005,8 @@ def stream_generate(
         if not api_key:
             raise LLMUnavailableError("Anthropic API key is not configured.")
         try:
-            with requests.post(
+            with call_with_cloud_resilience(
+                requests.post,
                 "https://api.anthropic.com/v1/messages",
                 headers={
                     "x-api-key": api_key,
@@ -884,7 +1015,7 @@ def stream_generate(
                 },
                 json=_anthropic_payload(prompt, model=chosen_model, messages=messages, images=images, stream=True),
                 stream=True,
-                timeout=req_timeout,
+                timeout=(8, req_timeout),
             ) as resp:
                 if not resp.ok:
                     raise LLMUnavailableError(_extract_api_error(resp) or f"HTTP {resp.status_code}")
@@ -909,12 +1040,13 @@ def stream_generate(
             raise LLMUnavailableError("Google Gemini API key is not configured.")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}:streamGenerateContent?alt=sse"
         try:
-            with requests.post(
+            with call_with_cloud_resilience(
+                requests.post,
                 url,
                 headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 json=_gemini_payload(prompt, messages=messages, images=images),
                 stream=True,
-                timeout=req_timeout,
+                timeout=(8, req_timeout),
             ) as resp:
                 if not resp.ok:
                     raise LLMUnavailableError(_extract_api_error(resp) or f"HTTP {resp.status_code}")
@@ -980,7 +1112,8 @@ def pull_ollama_model_stream(
             f"{base_url}/api/pull",
             json={"name": clean_name, "stream": True},
             stream=True,
-            timeout=600,
+            proxies=NO_PROXY_OVERRIDES,
+            timeout=(8, 600),
         ) as resp:
             if not resp.ok:
                 raise LLMUnavailableError(_extract_api_error(resp) or f"Ollama pull failed (HTTP {resp.status_code})")
@@ -1017,7 +1150,7 @@ def delete_ollama_model(model_name: str) -> Dict[str, Any]:
         raise ValueError("Model name is required.")
     base_url = settings.OLLAMA_BASE_URL.rstrip("/")
     _validate_local_endpoint(base_url)
-    resp = requests.delete(f"{base_url}/api/delete", json={"name": clean_name}, timeout=15)
+    resp = requests.delete(f"{base_url}/api/delete", json={"name": clean_name}, proxies=NO_PROXY_OVERRIDES, timeout=15)
     if not resp.ok:
         raise LLMUnavailableError(_extract_api_error(resp) or f"Failed to delete Ollama model (HTTP {resp.status_code})")
     return {"deleted": True, "model": clean_name}
@@ -1054,7 +1187,7 @@ def test_provider_connection(
         elif prov == "ollama":
             url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
             _validate_local_endpoint(url)
-            resp = requests.get(f"{url}/api/tags", timeout=1.5)
+            resp = requests.get(f"{url}/api/tags", proxies=NO_PROXY_OVERRIDES, timeout=1.5)
             latency_ms = round((time.time() - start) * 1000)
             if resp.status_code == 200:
                 models = [m.get("name") for m in resp.json().get("models", [])]
@@ -1067,7 +1200,7 @@ def test_provider_connection(
             resp = None
             for ep in endpoints:
                 try:
-                    r = requests.get(ep, timeout=1.5)
+                    r = requests.get(ep, proxies=NO_PROXY_OVERRIDES, timeout=1.5)
                     if r.status_code == 200:
                         resp = r
                         break

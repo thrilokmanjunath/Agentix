@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { verifyGoogleOAuthAction } from "@/app/actions/auth";
+import { backendFetch } from "@/lib/backendClient";
+import { isDesktopApp } from "@/lib/desktop";
 
 interface GoogleSignInButtonProps {
   onSuccess?: (redirectTo?: string) => void;
@@ -29,10 +31,41 @@ export function GoogleSignInButton({
   disabled = false,
 }: GoogleSignInButtonProps) {
   const [isLoading, setIsLoading] = useState(false);
-  const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
+  const [inDesktop, setInDesktop] = useState(false);
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [runtimeClientId, setRuntimeClientId] = useState<string>(
+    process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || ""
+  );
 
   useEffect(() => {
-    if (!clientId) return;
+    const desktop = isDesktopApp();
+    setInDesktop(desktop);
+    if (runtimeClientId) {
+      setConfigLoaded(true);
+      return;
+    }
+
+    let active = true;
+    backendFetch("/api/v1/auth/google/config")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        if (data?.configured && data?.client_id) {
+          setRuntimeClientId(String(data.client_id));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setConfigLoaded(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [runtimeClientId]);
+
+  useEffect(() => {
+    if (!runtimeClientId) return;
 
     // Load Google Identity Services script if not already on page
     if (!document.getElementById("google-gsi-client")) {
@@ -43,7 +76,12 @@ export function GoogleSignInButton({
       script.defer = true;
       document.head.appendChild(script);
     }
-  }, [clientId]);
+  }, [runtimeClientId]);
+
+  // Hide unavailable Google OAuth button in standalone macOS desktop mode when unconfigured
+  if (inDesktop && configLoaded && !runtimeClientId) {
+    return null;
+  }
 
   const handleCredentialResponse = async (credential: string) => {
     setIsLoading(true);
@@ -56,8 +94,8 @@ export function GoogleSignInButton({
       } else {
         onSuccess?.(res.redirectTo);
       }
-    } catch {
-      onError?.("An unexpected error occurred during Google sign-in.");
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : "An unexpected error occurred during Google sign-in.");
     } finally {
       setIsLoading(false);
     }
@@ -66,14 +104,18 @@ export function GoogleSignInButton({
   const handleClick = () => {
     if (disabled || isLoading) return;
 
-    if (!clientId) {
-      onError?.("Google OAuth is not configured on this environment. Set NEXT_PUBLIC_GOOGLE_CLIENT_ID.");
+    if (!runtimeClientId) {
+      onError?.(
+        inDesktop
+          ? "Google OAuth is not configured for local desktop mode. Use Local Operator Access or email credentials below."
+          : "Google OAuth is not configured on this server. Use email and password credentials below."
+      );
       return;
     }
 
     if (window.google?.accounts?.id) {
       window.google.accounts.id.initialize({
-        client_id: clientId,
+        client_id: runtimeClientId,
         callback: (response: any) => {
           if (response?.credential) {
             handleCredentialResponse(response.credential);
@@ -87,16 +129,28 @@ export function GoogleSignInButton({
 
       window.google.accounts.id.prompt((notification: any) => {
         if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-          // Fallback to standard Google OAuth 2.0 authorization redirect
+          if (inDesktop) {
+            onError?.(
+              "Google Sign-In popup is unavailable in the desktop webview. Use Local Operator Access or email credentials below."
+            );
+            return;
+          }
+          // Fallback to standard Google OAuth 2.0 authorization redirect (web only)
           const redirectUri = typeof window !== "undefined" ? `${window.location.origin}/api/auth/callback/google` : "";
-          const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=openid%20email%20profile&access_type=offline&prompt=select_account`;
+          const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(runtimeClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=openid%20email%20profile&access_type=offline&prompt=select_account`;
           window.location.href = authUrl;
         }
       });
     } else {
-      // Standard OAuth 2.0 redirect fallback
+      if (inDesktop) {
+        onError?.(
+          "Google Identity service is offline or blocked in local desktop mode. Use Local Operator Access or email credentials below."
+        );
+        return;
+      }
+      // Standard OAuth 2.0 redirect fallback (web only)
       const redirectUri = typeof window !== "undefined" ? `${window.location.origin}/api/auth/callback/google` : "";
-      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=openid%20email%20profile&access_type=offline&prompt=select_account`;
+      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(runtimeClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=openid%20email%20profile&access_type=offline&prompt=select_account`;
       window.location.href = authUrl;
     }
   };

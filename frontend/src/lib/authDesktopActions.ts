@@ -42,13 +42,51 @@ export interface SessionItem {
 
 async function desktopEndpoint(path: string): Promise<{ url: string; headers: Record<string, string> }> {
   const info = await ensureDesktopReady();
-  const base = info?.port ? `http://127.0.0.1:${info.port}` : getClientBackendBase();
-  const deskTok = info?.token || (typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') || '' : '');
+  const base = info?.port && info.port > 0 ? `http://127.0.0.1:${info.port}` : getClientBackendBase();
+  if (!base) {
+    throw new Error(
+      info?.last_error || 'Local Agentix desktop engine is still starting. Please retry in a moment.'
+    );
+  }
+  const deskTok =
+    info?.token || (typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') || '' : '');
   const jwt = getStoredDesktopJwt();
   const headers: Record<string, string> = {};
   if (deskTok) headers['X-Agentix-Token'] = deskTok;
   if (jwt) headers['Authorization'] = `Bearer ${jwt}`;
   return { url: `${base}${path}`, headers };
+}
+
+export async function quickDesktopLoginAction(redirectToParam?: string | null): Promise<LoginResult> {
+  const targetRedirect = redirectToParam || '/dashboard';
+  try {
+    const { url, headers } = await desktopEndpoint('/api/v1/auth/desktop/quick-login');
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { success: false, error: data?.detail || 'Unable to launch local desktop operator session.' };
+    }
+    if (data?.access_token && data?.user) {
+      setStoredDesktopSession(data.access_token, {
+        id: data.user.id,
+        email: data.user.email,
+        name: data.user.full_name || data.user.email?.split('@')[0] || 'Local Operator',
+        role: (data.user.role || 'admin').toUpperCase(),
+      });
+      return { success: true, redirectTo: targetRedirect };
+    }
+    return { success: false, error: 'Quick desktop login response missing session token.' };
+  } catch (e: unknown) {
+    return {
+      success: false,
+      error: e instanceof Error ? e.message : 'Unable to reach local Agentix backend.',
+    };
+  }
 }
 
 export async function loginWithCredentials(

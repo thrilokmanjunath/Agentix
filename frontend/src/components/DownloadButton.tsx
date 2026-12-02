@@ -22,7 +22,7 @@ const PLATFORMS: PlatformOption[] = [
     arch: 'M1 / M2 / M3 / M4 (ARM64)',
     format: '.dmg',
     href: '/download/mac?arch=arm64',
-    downloadName: 'Agentix-1.0.2-arm64.dmg',
+    downloadName: 'Agentix-1.0.3-arm64.dmg',
     icon: AppleLogo,
   },
   {
@@ -31,7 +31,7 @@ const PLATFORMS: PlatformOption[] = [
     arch: 'Intel Core (x86_64)',
     format: '.dmg',
     href: '/download/mac?arch=x64',
-    downloadName: 'Agentix-1.0.2-x64.dmg',
+    downloadName: 'Agentix-1.0.3-x64.dmg',
     icon: AppleLogo,
   },
   {
@@ -40,7 +40,7 @@ const PLATFORMS: PlatformOption[] = [
     arch: 'Windows 10 / 11 (64-bit)',
     format: '.msi',
     href: '/download/windows',
-    downloadName: 'Agentix-1.0.2-x64.msi',
+    downloadName: 'Agentix-1.0.3-x64.msi',
     icon: WindowsLogo,
   },
   {
@@ -131,7 +131,7 @@ export default function DownloadButton({ className = '' }: { className?: string 
           <div className="fixed inset-0 z-40" onClick={() => setIsOpen(false)} />
           <div className="absolute right-0 top-full mt-2 w-72 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 shadow-xl z-50 p-2 space-y-1">
             <div className="px-3 py-2 text-xs font-semibold text-stone-400 uppercase tracking-wider border-b border-stone-100 dark:border-stone-800">
-              Select Architecture (v1.0.2)
+              Select Architecture (v1.0.3)
             </div>
 
             {PLATFORMS.map((platform) => {

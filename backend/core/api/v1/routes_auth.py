@@ -150,7 +150,10 @@ def record_user_session(db: Session, user_id: str, request: Optional[Request] = 
 def register(user: UserCreate, db: Session = Depends(get_db)):
     clean_email = user.email.strip().lower()
     if not EMAIL_REGEX.match(clean_email):
-        raise HTTPException(status_code=400, detail="Invalid email format")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid email format. Please use an address with a domain (e.g. name@organization.com).",
+        )
 
     if len(user.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters long")
@@ -304,6 +307,16 @@ def google_verify(req: GoogleVerifyRequest, db: Session = Depends(get_db)):
         "token_type": "bearer",
         "user": {"id": user.id, "email": user.email, "role": user.role, "full_name": user.full_name},
     }
+
+@router.get("/google/config")
+def google_oauth_config():
+    client_id = (os.getenv("GOOGLE_CLIENT_ID") or os.getenv("NEXT_PUBLIC_GOOGLE_CLIENT_ID") or "").strip()
+    return {
+        "configured": bool(client_id),
+        "client_id": client_id,
+        "desktop_mode": os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true",
+    }
+
 
 @router.get("/google/login")
 def google_login():

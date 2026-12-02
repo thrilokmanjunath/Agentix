@@ -1,4 +1,5 @@
-from typing import TYPE_CHECKING, Any, Optional, Dict
+from typing import TYPE_CHECKING, Any, Optional, Dict, List
+import os
 from ..hardware import HardwareDetector, ModelRegistry
 import logging
 
@@ -45,12 +46,12 @@ class ExecutionEngine:
         requested_model: Optional[str] = None,
         requested_provider: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Dynamically resolves the active local or configured API-key LLM provider and model."""
+        """Dynamically resolves the active local or configured API-key LLM provider and model without slow cloud discovery."""
         from ..config import settings
+        from ..services.llm_service import ensure_ollama_running
 
-        registry = ModelRegistry.get_registry()
         inference_mode = (settings.AI_INFERENCE_MODE or "local").lower()
-        local_models = registry.get("local_models", [])
+        active_prov = (settings.AI_PROVIDER or "ollama").lower()
 
         cloud_keys = {
             "gemini": (settings.GEMINI_API_KEY, settings.GEMINI_MODEL),
@@ -62,22 +63,47 @@ class ExecutionEngine:
             ),
         }
 
+        def _get_local_models(prov_filter: Optional[str] = None, allow_autostart: bool = True) -> List[Dict[str, Any]]:
+            ollama_list: List[Dict[str, Any]] = []
+            lm_list: List[Dict[str, Any]] = []
+            if prov_filter in (None, "ollama"):
+                ollama_list = ModelRegistry.get_ollama_models()
+                if (
+                    not ollama_list
+                    and allow_autostart
+                    and not os.getenv("PYTEST_CURRENT_TEST")
+                    and (prov_filter == "ollama" or active_prov == "ollama")
+                ):
+                    if ensure_ollama_running(wait_seconds=3.5):
+                        ollama_list = ModelRegistry.get_ollama_models()
+            if prov_filter in (None, "lm_studio"):
+                lm_list = ModelRegistry.get_lm_studio_models()
+            return list(ollama_list) + list(lm_list)
+
         # 1. Explicit request override (e.g. from Agent Console model dropdown)
         if requested_provider:
             req_prov = requested_provider.lower()
+            if req_prov in ("custom_openai", "custom-openai", "openai-compatible"):
+                req_prov = "openai_compatible"
             if req_prov in ("ollama", "lm_studio"):
+                local_models = _get_local_models(prov_filter=req_prov)
                 matching = [m["name"] for m in local_models if m.get("provider") == req_prov]
                 if requested_model and requested_model in matching:
                     return {"provider": req_prov, "model": requested_model}
                 if matching:
                     return {"provider": req_prov, "model": requested_model or matching[0]}
-            elif req_prov in cloud_keys and inference_mode != "local":
+                return {"provider": "none", "model": None}
+            elif req_prov in cloud_keys:
+                if inference_mode == "local":
+                    return {"provider": "none", "model": None}
                 key, default_m = cloud_keys[req_prov]
                 if key:
                     return {"provider": req_prov, "model": requested_model or default_m}
+                return {"provider": "none", "model": None}
 
         # 2. If only requested_model was provided, check local models then configured cloud keys
         if requested_model and not requested_provider:
+            local_models = _get_local_models()
             for lm in local_models:
                 if lm.get("name") == requested_model:
                     return {"provider": lm.get("provider", "ollama"), "model": requested_model}
@@ -90,7 +116,6 @@ class ExecutionEngine:
                     return {"provider": "anthropic", "model": requested_model}
 
         # 3. Configured active cloud provider when mode is 'cloud' or explicitly selected as primary in 'auto'
-        active_prov = (settings.AI_PROVIDER or "ollama").lower()
         if active_prov in cloud_keys and inference_mode != "local":
             key, default_m = cloud_keys[active_prov]
             if key:
@@ -98,11 +123,12 @@ class ExecutionEngine:
                 return {"provider": active_prov, "model": default_m}
 
         # 4. Local inference engine (Ollama / LM Studio)
+        local_models = _get_local_models()
         if local_models:
             preferred_local = settings.OLLAMA_MODEL if active_prov == "ollama" else settings.LM_STUDIO_MODEL
             local_names = [m.get("name") for m in local_models]
             if preferred_local and preferred_local in local_names:
-                return {"provider": active_prov, "model": preferred_local}
+                return {"provider": active_prov if active_prov in ("ollama", "lm_studio") else local_models[0].get("provider", "ollama"), "model": preferred_local}
             model_name = local_models[0].get("name")
             provider = local_models[0].get("provider", "ollama")
             logger.info(f"[ExecutionEngine] Routing LLM to local {provider} model: {model_name}")
@@ -114,7 +140,7 @@ class ExecutionEngine:
 
         # 6. Cloud API key fallback when permitted
         if inference_mode == "cloud" or settings.AI_ALLOW_CLOUD_FALLBACK or inference_mode == "auto":
-            for prov_id in ("gemini", "openai", "anthropic"):
+            for prov_id in ("gemini", "openai", "anthropic", "openai_compatible"):
                 key, default_m = cloud_keys[prov_id]
                 if key:
                     logger.info(f"[ExecutionEngine] Routing LLM to configured {prov_id} API key: {default_m}")

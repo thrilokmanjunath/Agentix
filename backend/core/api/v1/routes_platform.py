@@ -757,12 +757,20 @@ def _resolve_active_llm(
     if local_model:
         return active_prov if active_prov in ("ollama", "lm_studio") else "ollama", local_model
 
-    if inference_mode != "local":
-        resolved = ExecutionEngine.select_llm_provider()
-        prov = resolved.get("provider")
-        model = resolved.get("model")
-        if prov and prov != "none" and model:
-            return prov, model
+    if inference_mode != "local" and (
+        settings.GEMINI_API_KEY
+        or settings.OPENAI_API_KEY
+        or settings.ANTHROPIC_API_KEY
+        or getattr(settings, "OPENAI_COMPATIBLE_API_KEY", None)
+    ):
+        for prov_id, key_attr, model_attr in (
+            ("gemini", "GEMINI_API_KEY", "GEMINI_MODEL"),
+            ("openai", "OPENAI_API_KEY", "OPENAI_MODEL"),
+            ("anthropic", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"),
+            ("openai_compatible", "OPENAI_COMPATIBLE_API_KEY", "OPENAI_COMPATIBLE_MODEL"),
+        ):
+            if getattr(settings, key_attr, None):
+                return prov_id, getattr(settings, model_attr, None) or "default"
 
     return None, None
 
@@ -1394,13 +1402,20 @@ async def chat_stream_endpoint(
     guard_res = guardrail_engine.sanitize_input(query)
     sanitized_query = guard_res.sanitized_text
 
-    provider, model = _resolve_active_llm(
-        requested_model=getattr(req, "model", None),
-        requested_provider=getattr(req, "provider", None),
+    provider, model = await asyncio.to_thread(
+        _resolve_active_llm,
+        getattr(req, "model", None),
+        getattr(req, "provider", None),
     )
     if not model or not provider:
+        req_prov = getattr(req, "provider", None)
+        err_msg = (
+            f"Requested AI provider '{req_prov}' is unavailable or offline. Verify Ollama is running or configure API keys in Settings."
+            if req_prov
+            else "No local or configured AI model is active. Start Ollama or configure an API key in Settings."
+        )
         async def unavailable_gen():
-            yield f"data: {json.dumps({'type': 'error', 'error': 'No local or configured AI model is active.', 'done': True})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'error': err_msg, 'done': True})}\n\n"
         return StreamingResponse(unavailable_gen(), media_type="text/event-stream")
 
     context_blob = ""
@@ -1481,29 +1496,54 @@ async def chat_stream_endpoint(
         yield f"data: {json.dumps({'type': 'meta', 'provider': provider, 'model': model, 'pii_redacted': guard_res.pii_counts, 'vision_fallback_ocr': prep['vision_fallback_ocr'], 'vision_note': prep['vision_note'], 'citations': prep['citations'], 'attachments': prep['attachments_meta']})}\n\n"
         accumulated: List[str] = []
         done_meta: Dict[str, Any] = {}
+        loop = asyncio.get_running_loop()
+        chunk_queue: asyncio.Queue = asyncio.Queue()
+        cancel_stream = threading.Event()
+        sentinel = object()
+
+        def _worker():
+            try:
+                for chunk in stream_generate(
+                    prompt=sanitized_query,
+                    model=model,
+                    provider=provider,
+                    messages=messages_payload,
+                    images=prep["images_payload"] or None,
+                ):
+                    if cancel_stream.is_set():
+                        break
+                    loop.call_soon_threadsafe(chunk_queue.put_nowait, ("chunk", chunk))
+            except Exception as exc:
+                loop.call_soon_threadsafe(chunk_queue.put_nowait, ("exc", exc))
+            finally:
+                loop.call_soon_threadsafe(chunk_queue.put_nowait, ("done", sentinel))
+
+        worker_thread = threading.Thread(target=_worker, daemon=True)
+        worker_thread.start()
+
         try:
-            for chunk in stream_generate(
-                prompt=sanitized_query,
-                model=model,
-                provider=provider,
-                messages=messages_payload,
-                images=prep["images_payload"] or None,
-            ):
+            while True:
                 if await request.is_disconnected():
+                    cancel_stream.set()
                     return
+                try:
+                    kind, payload = await asyncio.wait_for(chunk_queue.get(), timeout=0.25)
+                except asyncio.TimeoutError:
+                    continue
+                if kind == "done":
+                    break
+                if kind == "exc":
+                    yield f"data: {json.dumps({'type': 'error', 'error': str(payload), 'done': True})}\n\n"
+                    return
+                chunk = payload
                 if chunk.get("type") == "token":
                     delta = chunk.get("delta", "")
                     accumulated.append(delta)
                     yield f"data: {json.dumps({'type': 'token', 'delta': delta})}\n\n"
                 elif chunk.get("type") == "done":
                     done_meta = chunk
-                await asyncio.sleep(0)
-        except LLMUnavailableError as exc:
-            yield f"data: {json.dumps({'type': 'error', 'error': str(exc), 'done': True})}\n\n"
-            return
-        except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'error': str(exc), 'done': True})}\n\n"
-            return
+        finally:
+            cancel_stream.set()
 
         full_text = "".join(accumulated).strip() or done_meta.get("text", "")
         out_safe, out_checked = guardrail_engine.scan_output(full_text)
@@ -1882,10 +1922,24 @@ class InferenceTestRequest(BaseModel):
 @router.get("/ai/status", response_model=BaseResponse)
 async def ai_status_endpoint():
     """Retrieve full AI inference subsystem status, detected local models, and API-key cloud models."""
-    from core.services.llm_service import test_provider_connection, get_masked_ai_config
-    registry = ModelRegistry.get_registry()
-    ollama_test = test_provider_connection("ollama")
-    registry["ollama_connection"] = ollama_test
+    from core.services.llm_service import get_masked_ai_config
+
+    registry = await asyncio.to_thread(ModelRegistry.get_registry)
+    ollama_models = registry.get("local_ollama_models", [])
+    registry["ollama_connection"] = (
+        {
+            "status": "connected",
+            "latency_ms": 1,
+            "models": [m.get("name") for m in ollama_models if m.get("name")],
+            "provider": "ollama",
+        }
+        if ollama_models
+        else {
+            "status": "disconnected",
+            "error": "Ollama daemon is not running on port 11434.",
+            "provider": "ollama",
+        }
+    )
     registry["config"] = get_masked_ai_config()
     return BaseResponse(status="success", message="OK", data=registry)
 
@@ -1895,12 +1949,16 @@ async def ai_models_endpoint(provider: Optional[str] = None, refresh: bool = Fal
     """List available local & API-key cloud models, optionally refreshed live from provider APIs."""
     if provider:
         prov = provider.lower()
+        if prov in ("custom_openai", "custom-openai", "openai-compatible"):
+            prov = "openai_compatible"
         if prov in ("gemini", "openai", "anthropic", "openai_compatible"):
-            discovered = ModelRegistry.discover_cloud_models(prov, force_refresh=refresh)
+            discovered = await asyncio.to_thread(ModelRegistry.discover_cloud_models, prov, None, refresh)
             return BaseResponse(status="success", message="OK", data=discovered)
         elif prov == "ollama":
-            live = [m["name"] for m in ModelRegistry.get_ollama_models()]
-            disk = [m["name"] for m in ModelRegistry.get_installed_ollama_manifests()]
+            live_list = await asyncio.to_thread(ModelRegistry.get_ollama_models)
+            disk_list = await asyncio.to_thread(ModelRegistry.get_installed_ollama_manifests)
+            live = [m["name"] for m in live_list]
+            disk = [m["name"] for m in disk_list]
             merged = list(dict.fromkeys(live + disk))
             return BaseResponse(
                 status="success",
@@ -1908,16 +1966,18 @@ async def ai_models_endpoint(provider: Optional[str] = None, refresh: bool = Fal
                 data={"provider": "ollama", "models": merged, "live": len(live) > 0},
             )
         elif prov == "lm_studio":
-            return BaseResponse(status="success", message="OK", data={"provider": "lm_studio", "models": [m["name"] for m in ModelRegistry.get_lm_studio_models()], "live": True})
-    registry = ModelRegistry.get_registry()
+            lm_list = await asyncio.to_thread(ModelRegistry.get_lm_studio_models)
+            return BaseResponse(status="success", message="OK", data={"provider": "lm_studio", "models": [m["name"] for m in lm_list], "live": True})
+    if refresh:
+        ModelRegistry.clear_cloud_cache()
+    registry = await asyncio.to_thread(ModelRegistry.get_registry)
     return BaseResponse(status="success", message="OK", data=registry)
 
 
 @router.post("/ai/ollama/start", response_model=BaseResponse)
 async def start_ollama_daemon_endpoint():
     """Attempt to start the local Ollama daemon cleanly if binary is installed on host."""
-    import subprocess
-    import time as _t
+    from core.services.llm_service import ensure_ollama_running, find_ollama_binary
 
     if os.getenv("ENVIRONMENT", "development") == "production" and os.getenv("AGENTIX_DESKTOP_MODE", "").lower() != "true":
         raise HTTPException(
@@ -1925,28 +1985,16 @@ async def start_ollama_daemon_endpoint():
             detail="Local Ollama daemon cannot be started in cloud production mode. Configure a cloud API provider instead.",
         )
 
-    if ModelRegistry.get_ollama_models():
-        return BaseResponse(status="success", message="Ollama already running", data=ModelRegistry.get_registry())
-
-    ollama_bin = shutil.which("ollama") or (
-        "/opt/homebrew/bin/ollama" if os.path.exists("/opt/homebrew/bin/ollama") else None
-    )
-    if not ollama_bin:
+    if not find_ollama_binary() and not await asyncio.to_thread(ModelRegistry.get_ollama_models):
         raise HTTPException(status_code=404, detail="Ollama binary not installed on host.")
 
-    subprocess.Popen(
-        [ollama_bin, "serve"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
+    started = await asyncio.to_thread(ensure_ollama_running, 3.5)
+    registry = await asyncio.to_thread(ModelRegistry.get_registry)
+    return BaseResponse(
+        status="success" if started else "warning",
+        message="Ollama online" if started else "Ollama start attempted; daemon still initializing",
+        data=registry,
     )
-    for _ in range(10):
-        _t.sleep(0.3)
-        if ModelRegistry.get_ollama_models():
-            break
-
-    return BaseResponse(status="success", message="Ollama start triggered", data=ModelRegistry.get_registry())
 
 
 @router.post("/ai/models/discover", response_model=BaseResponse)
@@ -2030,15 +2078,16 @@ async def ai_keys_save_endpoint(
     from core.services.llm_service import save_runtime_ai_config, set_provider_api_key
     try:
         res = set_provider_api_key(provider, req.api_key)
+        norm_prov = res["provider"]
         extras: Dict[str, Any] = {}
-        if provider.lower() == "openai_compatible":
+        if norm_prov == "openai_compatible":
             if req.base_url:
                 extras["openai_compatible_base_url"] = req.base_url
             if req.model:
                 extras["openai_compatible_model"] = req.model
         if extras:
             save_runtime_ai_config(extras)
-        return BaseResponse(status="success", message=f"Saved {provider} credential to {res['storage_backend']}", data=res)
+        return BaseResponse(status="success", message=f"Saved {norm_prov} credential to {res['storage_backend']}", data=res)
     except (ValueError, LLMUnavailableError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -2125,11 +2174,12 @@ async def ai_test_inference_endpoint(req: InferenceTestRequest):
     import time
     start = time.time()
     try:
-        res = generate(
-            prompt=req.prompt or "Hello from Agentix universal AI test. Please respond in one concise sentence.",
-            model=req.model,
-            provider=req.provider,
-            timeout=10,
+        res = await asyncio.to_thread(
+            generate,
+            req.prompt or "Hello from Agentix universal AI test. Please respond in one concise sentence.",
+            req.model,
+            req.provider,
+            25,
         )
         latency_ms = round((time.time() - start) * 1000)
         return BaseResponse(

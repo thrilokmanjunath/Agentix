@@ -138,21 +138,26 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       if (isDesktopApp()) {
         await ensureDesktopReady();
         const jwt = getStoredDesktopJwt();
-        try {
-          const stRes = await backendFetch('/api/v1/auth/desktop/status');
-          if (stRes.ok && isMounted) {
-            const st = await stRes.json();
-            if (!st.onboarding_completed && !jwt) {
-              setNeedsDesktopOnboarding(true);
-              return;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const stRes = await backendFetch('/api/v1/auth/desktop/status');
+            if (stRes.ok && isMounted) {
+              const st = await stRes.json();
+              if (!st.onboarding_completed && !jwt) {
+                setNeedsDesktopOnboarding(true);
+                return;
+              }
+              if (st.onboarding_completed && !jwt) {
+                router.replace('/login');
+                return;
+              }
+              break;
             }
-            if (st.onboarding_completed && !jwt) {
-              router.replace('/login');
-              return;
+          } catch {
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 400));
             }
           }
-        } catch {
-          // Ignore transient boot checks
         }
       }
 
@@ -226,8 +231,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
     checkHealth();
     const healthInterval = setInterval(checkHealth, 15000);
+    const handleAiConfigChanged = () => checkHealth();
+    window.addEventListener('agentix-ai-config-changed', handleAiConfigChanged);
+    window.addEventListener('focus', handleAiConfigChanged);
 
-    return () => { isMounted = false; clearInterval(healthInterval); };
+    return () => {
+      isMounted = false;
+      clearInterval(healthInterval);
+      window.removeEventListener('agentix-ai-config-changed', handleAiConfigChanged);
+      window.removeEventListener('focus', handleAiConfigChanged);
+    };
   }, [desktopRefreshNonce, router]);
 
   const userFullName = userProfile?.firstName || userProfile?.lastName
@@ -288,22 +301,22 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       )}
       
       {/* Top Teal Glass Navigation */}
-      <header className="teal-glass h-16 shrink-0 flex justify-between items-center px-4 md:px-6 z-40 border-b border-[var(--border-subtle)] sticky top-0">
-        <div className="flex items-center gap-4">
+      <header className="teal-glass h-16 shrink-0 flex justify-between items-center gap-3 px-4 md:px-6 z-40 border-b border-[var(--border-subtle)] sticky top-0">
+        <div className="flex items-center gap-3 shrink-0 min-w-0">
           <button 
-            className="lg:hidden text-[var(--text-secondary)] hover:text-[var(--text-primary)] p-2 rounded-lg hover:bg-[var(--surface-hover)] transition-colors"
+            className="lg:hidden text-[var(--text-secondary)] hover:text-[var(--text-primary)] p-2 rounded-lg hover:bg-[var(--surface-hover)] transition-colors shrink-0"
             onClick={() => setSidebarOpen(true)}
             aria-label="Toggle Navigation"
           >
             <Menu size={20} />
           </button>
           
-          <Link href="/dashboard" className="flex items-center gap-2.5 group">
-            <div className="w-8 h-8 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center shadow-sm transition-transform group-hover:scale-105">
+          <Link href="/dashboard" className="flex items-center gap-2.5 group shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center shadow-sm transition-transform group-hover:scale-105 shrink-0">
               <AgentixLogo size={20} variant="monochrome" />
             </div>
             <div className="flex flex-col">
-              <span className="font-bold tracking-tight text-lg text-[var(--text-primary)] flex items-center gap-2">
+              <span className="font-bold tracking-tight text-lg text-[var(--text-primary)] flex items-center gap-2 whitespace-nowrap">
                 AGENTIX
                 <span className="text-[10px] uppercase font-mono font-medium px-1.5 py-0.5 rounded bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/20">
                   INSTITUTIONAL
@@ -312,18 +325,18 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             </div>
           </Link>
           
-          <div className="hidden md:flex items-center gap-2 ml-4 px-3 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] transition-colors">
-            <div className="w-4 h-4 rounded bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center font-bold text-[10px] font-mono">
+          <div className="hidden md:flex items-center gap-2 ml-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] transition-colors max-w-[165px] xl:max-w-[220px] min-w-0">
+            <div className="w-4 h-4 rounded bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center font-bold text-[10px] font-mono shrink-0">
               {(workspaceName || 'A')[0]}
             </div>
-            <span className="text-xs font-medium text-[var(--text-primary)]">{workspaceName || 'Institutional Workspace'}</span>
-            <ChevronDown size={12} className="text-[var(--text-secondary)]" />
+            <span className="text-xs font-medium text-[var(--text-primary)] truncate">{workspaceName || 'Institutional Workspace'}</span>
+            <ChevronDown size={12} className="text-[var(--text-secondary)] shrink-0" />
           </div>
         </div>
 
         {/* Global Search / Command Interface */}
-        <div className="hidden md:flex items-center relative flex-1 max-w-md mx-8">
-          <Search size={15} className="absolute left-3.5 text-[var(--text-secondary)]" />
+        <div className="hidden md:flex items-center relative flex-1 min-w-[200px] max-w-md mx-2 lg:mx-4">
+          <Search size={15} className="absolute left-3.5 text-[var(--text-secondary)] pointer-events-none" />
           <input
             ref={searchInputRef}
             value={searchQuery}
@@ -339,11 +352,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 router.push(allSearchItems[0].href);
               }
             }}
-            className="w-full pl-9 pr-14 py-2 bg-[var(--surface-secondary)]/70 hover:bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-lg text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] focus:ring-1 focus:ring-[var(--accent-primary)]/30 transition-all shadow-inner"
-            placeholder="Search datasets, documents, pages (Cmd+K)..."
+            className="w-full min-w-0 pl-9 pr-12 py-2 bg-[var(--surface-secondary)]/70 hover:bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-lg text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] focus:ring-1 focus:ring-[var(--accent-primary)]/30 transition-all shadow-inner"
+            placeholder="Search datasets, docs, pages..."
             type="text"
           />
-          <kbd className="absolute right-3 px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-secondary)] bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded">
+          <kbd className="absolute right-2.5 px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-secondary)] bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded pointer-events-none">
             ⌘K
           </kbd>
 
@@ -383,26 +396,28 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
         
         {/* Right Header Badges, Theme Toggle & Profile */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 shrink-0">
           {/* Privacy & Model Status Badges */}
-          <div className="hidden lg:flex items-center gap-2">
-            <Badge variant="teal" size="sm" className="hidden sm:inline-flex">
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
+            <Badge variant="teal" size="sm" className="hidden 2xl:inline-flex whitespace-nowrap">
               <Lock size={10} />
               Zero Data Leakage
             </Badge>
-            <Badge variant="local" size="sm">
-              <Cpu size={10} />
-              {systemHealth.ollamaOnline
-                ? `LOCAL: ${systemHealth.activeModel}`
-                : systemHealth.cloudConfigured && systemHealth.activeProvider !== 'OLLAMA'
-                ? `${systemHealth.activeProvider}: ${systemHealth.activeModel}`
-                : systemHealth.cloudConfigured
-                ? 'CLOUD READY'
-                : 'INFERENCE STANDBY'}
+            <Badge variant="local" size="sm" className="max-w-[175px] truncate whitespace-nowrap">
+              <Cpu size={10} className="shrink-0" />
+              <span className="truncate">
+                {systemHealth.ollamaOnline
+                  ? `LOCAL: ${systemHealth.activeModel}`
+                  : systemHealth.cloudConfigured && systemHealth.activeProvider !== 'OLLAMA'
+                  ? `${systemHealth.activeProvider}: ${systemHealth.activeModel}`
+                  : systemHealth.cloudConfigured
+                  ? 'CLOUD READY'
+                  : 'INFERENCE STANDBY'}
+              </span>
             </Badge>
           </div>
 
-          <ThemeToggle />
+          <ThemeToggle className="shrink-0" />
 
           <div className="relative" ref={notificationsRef}>
             <button

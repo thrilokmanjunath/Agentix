@@ -17,15 +17,27 @@ import json
 import logging
 import os
 import sys
+import threading
+import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from core.auth.crypto import decrypt_secret, encrypt_secret
 from core.paths import get_config_dir
 
 logger = logging.getLogger("agentix_v2")
 
-SUPPORTED_SECRET_PROVIDERS = ("openai", "anthropic", "gemini", "custom_openai")
+SUPPORTED_SECRET_PROVIDERS = ("openai", "anthropic", "gemini", "openai_compatible")
+_PROVIDER_ALIASES = {
+    "custom_openai": "openai_compatible",
+    "custom-openai": "openai_compatible",
+    "openai-compatible": "openai_compatible",
+}
+
+
+def normalize_secret_provider(provider: str) -> str:
+    clean = (provider or "").strip().lower()
+    return _PROVIDER_ALIASES.get(clean, clean)
 
 
 def mask_secret(secret: Optional[str]) -> str:
@@ -44,9 +56,12 @@ class SecureCredentialStore:
         self.service_name = service_name or os.getenv("AGENTIX_KEYRING_SERVICE", "com.agentix.desktop")
         self._keyring_available: Optional[bool] = None
         self._backend_label: Optional[str] = None
+        self._secret_cache: Dict[Tuple[str, str, str], Tuple[float, Optional[str]]] = {}
+        self._cache_lock = threading.Lock()
+        self._cache_ttl_sec = 30.0
 
     def _account_name(self, provider: str, tenant_id: str = "default") -> str:
-        clean_prov = provider.strip().lower()
+        clean_prov = normalize_secret_provider(provider)
         clean_tenant = (tenant_id or "default").strip().lower()
         return f"agentix:{clean_tenant}:{clean_prov}:api_key"
 
@@ -54,6 +69,17 @@ class SecureCredentialStore:
         return get_config_dir() / ".vault.enc"
 
     def _detect_keyring(self):
+        # Ad-hoc/rebuilt macOS desktop sidecars change CDHash on every build, causing legacy
+        # Security.framework SecKeychainItemCopyContent ACL prompts that deadlock headless processes.
+        if (
+            sys.platform == "darwin"
+            and (getattr(sys, "frozen", False) or os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true")
+            and os.getenv("AGENTIX_USE_KEYCHAIN", "").lower() != "true"
+        ):
+            self._keyring_available = False
+            self._backend_label = "Encrypted Local Vault (AES-256-GCM)"
+            return None
+
         try:
             import keyring
             from keyring.backends import fail
@@ -114,10 +140,15 @@ class SecureCredentialStore:
         if not clean_secret:
             raise ValueError("Secret value must not be empty.")
         account = self._account_name(provider, tenant_id)
+        cache_key = (self.service_name, account, str(self._vault_path()))
+        with self._cache_lock:
+            self._secret_cache.pop(cache_key, None)
         kr = self._detect_keyring()
         if kr is not None:
             try:
                 kr.set_password(self.service_name, account, clean_secret)
+                with self._cache_lock:
+                    self._secret_cache[cache_key] = (time.monotonic(), clean_secret)
                 return self.storage_backend_name()
             except Exception as exc:
                 logger.warning(f"[credentials] Native keyring write failed ({exc}); falling back to encrypted vault.")
@@ -126,26 +157,44 @@ class SecureCredentialStore:
         vault = self._read_vault()
         vault[account] = clean_secret
         self._write_vault(vault)
+        with self._cache_lock:
+            self._secret_cache[cache_key] = (time.monotonic(), clean_secret)
         return self.storage_backend_name()
 
     def get_secret(self, provider: str, tenant_id: str = "default") -> Optional[str]:
         account = self._account_name(provider, tenant_id)
+        cache_key = (self.service_name, account, str(self._vault_path()))
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._secret_cache.get(cache_key)
+            if cached and (now - cached[0]) < self._cache_ttl_sec:
+                return cached[1]
+
         kr = self._detect_keyring()
         if kr is not None:
             try:
                 val = kr.get_password(self.service_name, account)
                 if val:
-                    return val.strip()
+                    cleaned = val.strip()
+                    with self._cache_lock:
+                        self._secret_cache[cache_key] = (now, cleaned)
+                    return cleaned
             except Exception as exc:
                 logger.debug(f"[credentials] Native keyring read fallback: {exc}")
 
         vault = self._read_vault()
         val = vault.get(account)
-        return val.strip() if isinstance(val, str) and val.strip() else None
+        cleaned = val.strip() if isinstance(val, str) and val.strip() else None
+        with self._cache_lock:
+            self._secret_cache[cache_key] = (now, cleaned)
+        return cleaned
 
     def delete_secret(self, provider: str, tenant_id: str = "default") -> bool:
         deleted = False
         account = self._account_name(provider, tenant_id)
+        cache_key = (self.service_name, account, str(self._vault_path()))
+        with self._cache_lock:
+            self._secret_cache.pop(cache_key, None)
         kr = self._detect_keyring()
         if kr is not None:
             try:
@@ -190,7 +239,8 @@ class SecureCredentialStore:
             "openai_api_key": "openai",
             "anthropic_api_key": "anthropic",
             "gemini_api_key": "gemini",
-            "custom_openai_api_key": "custom_openai",
+            "custom_openai_api_key": "openai_compatible",
+            "openai_compatible_api_key": "openai_compatible",
         }
         migrated = 0
         changed = False

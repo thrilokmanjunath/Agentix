@@ -232,12 +232,18 @@ export default function AgentConsolePage() {
         (data.inference_mode === 'local' ? mapped.find((m) => m.isLocal) : undefined) || mapped[0];
       setActiveModel(preferred.name);
       setActiveProvider(preferred.provider);
+    } else {
+      setActiveModel('No model detected');
+      setActiveProvider(activeProv || 'ollama');
     }
   };
+
+  const lastStatusFetchRef = useRef<number>(0);
 
   const fetchAvailableModels = async (refresh = false) => {
     try {
       setRefreshingModels(true);
+      lastStatusFetchRef.current = Date.now();
       const endpoint = refresh
         ? '/api/v1/platform/ai/models?refresh=true'
         : '/api/v1/platform/ai/status';
@@ -263,6 +269,21 @@ export default function AgentConsolePage() {
         if (Array.isArray(docs)) setAvailableDocs(docs);
       })
       .catch(() => {});
+
+    const handleConfigChange = () => {
+      fetchAvailableModels(true);
+    };
+    const handleFocusRefresh = () => {
+      if (Date.now() - lastStatusFetchRef.current > 30_000) {
+        fetchAvailableModels(false);
+      }
+    };
+    window.addEventListener('agentix-ai-config-changed', handleConfigChange);
+    window.addEventListener('focus', handleFocusRefresh);
+    return () => {
+      window.removeEventListener('agentix-ai-config-changed', handleConfigChange);
+      window.removeEventListener('focus', handleFocusRefresh);
+    };
   }, []);
 
   // Close model dropdown on outside click
@@ -300,6 +321,7 @@ export default function AgentConsolePage() {
       });
       if (res.ok) {
         showToast(`Active model set to ${item.name} (${item.providerName})`, 'success');
+        window.dispatchEvent(new Event('agentix-ai-config-changed'));
       }
     } catch {
       showToast(`Selected ${item.name}`, 'success');
@@ -729,7 +751,14 @@ export default function AgentConsolePage() {
       });
 
       if (!res.ok || !res.body) {
-        throw new Error(`HTTP ${res.status}`);
+        let errDetail = `HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          errDetail = errJson?.detail || errJson?.error || errJson?.message || errDetail;
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(errDetail);
       }
 
       const reader = res.body.getReader();
@@ -740,10 +769,11 @@ export default function AgentConsolePage() {
 
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split('\n\n');
-        buffer = events.pop() || '';
+        if (value) {
+          buffer += decoder.decode(value, { stream: !done });
+        }
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = done ? '' : events.pop() || '';
         for (const evBlock of events) {
           const line = evBlock.replace(/^data:\s*/, '').trim();
           if (!line) continue;
@@ -793,11 +823,16 @@ export default function AgentConsolePage() {
           } else if (ev.type === 'done') {
             const finalContent = ev.response || streamText || 'Analysis complete.';
             const finalId = ev.message_id || streamMsgId;
+            const resolvedConvId = ev.conversation_id || targetConvId;
+            if (!targetConvId && resolvedConvId) {
+              setActiveThreadId(resolvedConvId);
+            }
             setThreads(prev =>
               prev.map(t =>
                 t.id === targetConvId
                   ? {
                       ...t,
+                      id: resolvedConvId,
                       messages: t.messages.map(m =>
                         m.id === streamMsgId
                           ? {
@@ -818,8 +853,10 @@ export default function AgentConsolePage() {
                   : t
               )
             );
+            targetConvId = resolvedConvId;
           }
         }
+        if (done) break;
       }
     } catch (error: any) {
       if (error?.name === 'AbortError') {

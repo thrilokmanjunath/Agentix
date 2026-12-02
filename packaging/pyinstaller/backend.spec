@@ -155,15 +155,24 @@ for pkg in ["xgboost", "lightgbm", "catboost", "shap", "pymupdf"]:
         pass
 
 if sys.platform == "darwin":
-    for omp_candidate in (
+    omp_candidates = [
         "/opt/homebrew/opt/libomp/lib/libomp.dylib",
         "/usr/local/opt/libomp/lib/libomp.dylib",
         "/opt/homebrew/lib/libomp.dylib",
         "/usr/local/lib/libomp.dylib",
-    ):
+    ]
+    try:
+        import subprocess
+        brew_prefix = subprocess.check_output(["brew", "--prefix", "libomp"], text=True, stderr=subprocess.DEVNULL).strip()
+        if brew_prefix:
+            omp_candidates.insert(0, os.path.join(brew_prefix, "lib", "libomp.dylib"))
+    except Exception:
+        pass
+    for omp_candidate in omp_candidates:
         if os.path.exists(omp_candidate):
             binaries.append((omp_candidate, "."))
             binaries.append((omp_candidate, "xgboost/lib"))
+            binaries.append((omp_candidate, "xgboost/.dylibs"))
             break
 
 for pkg in ["certifi", "xgboost", "lightgbm", "catboost", "shap"]:

@@ -17,12 +17,14 @@ export function getClientBackendBase(): string {
   }
   if (typeof window !== 'undefined') {
     const desktopPort = sessionStorage.getItem('agentix_desktop_port');
-    if (desktopPort) {
+    if (desktopPort && parseInt(desktopPort, 10) > 0) {
       return `http://127.0.0.1:${desktopPort}`;
     }
-    const host = window.location.hostname;
-    if (host === 'localhost' || host === '127.0.0.1') {
-      return 'http://127.0.0.1:8001';
+    if (!isDesktopApp()) {
+      const host = window.location.hostname;
+      if (host === 'localhost' || host === '127.0.0.1') {
+        return 'http://127.0.0.1:8001';
+      }
     }
   }
   return '';
@@ -81,12 +83,14 @@ export async function getBackendAuthToken(forceRefresh = false): Promise<string 
 export async function getBackendAuthHeaders(
   extraHeaders: Record<string, string> = {}
 ): Promise<Record<string, string>> {
+  let desktopInfo: Awaited<ReturnType<typeof ensureDesktopReady>> = null;
   if (isDesktopApp()) {
-    await ensureDesktopReady();
+    desktopInfo = await ensureDesktopReady();
   }
   const token = await getBackendAuthToken();
   const desktopToken =
-    typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') : null;
+    desktopInfo?.token ||
+    (typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') : null);
 
   return {
     ...extraHeaders,
@@ -96,10 +100,19 @@ export async function getBackendAuthHeaders(
 }
 
 export async function backendUrl(path: string): Promise<string> {
+  let desktopInfo: Awaited<ReturnType<typeof ensureDesktopReady>> = null;
   if (isDesktopApp()) {
-    await ensureDesktopReady();
+    desktopInfo = await ensureDesktopReady();
   }
-  const base = getClientBackendBase();
+  const base =
+    desktopInfo?.port && desktopInfo.port > 0
+      ? `http://127.0.0.1:${desktopInfo.port}`
+      : getClientBackendBase();
+  if (isDesktopApp() && !base) {
+    throw new Error(
+      desktopInfo?.last_error || 'Local Agentix desktop engine is still starting or offline.'
+    );
+  }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   return `${base}${normalizedPath}`;
 }
@@ -108,17 +121,27 @@ export async function backendFetch(
   path: string,
   init: RequestInit = {}
 ): Promise<Response> {
+  let desktopInfo: Awaited<ReturnType<typeof ensureDesktopReady>> = null;
   if (isDesktopApp()) {
-    await ensureDesktopReady();
+    desktopInfo = await ensureDesktopReady();
   }
 
-  const base = getClientBackendBase();
+  const base =
+    desktopInfo?.port && desktopInfo.port > 0
+      ? `http://127.0.0.1:${desktopInfo.port}`
+      : getClientBackendBase();
+  if (isDesktopApp() && !base) {
+    throw new Error(
+      desktopInfo?.last_error || 'Local Agentix desktop engine is still starting or offline.'
+    );
+  }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${base}${normalizedPath}`;
 
   const token = await getBackendAuthToken();
   const desktopToken =
-    typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') : null;
+    desktopInfo?.token ||
+    (typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_token') : null);
 
   const headers = new Headers(init.headers);
   if (token && !headers.has('Authorization')) {

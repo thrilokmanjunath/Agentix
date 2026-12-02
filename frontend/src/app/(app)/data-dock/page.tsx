@@ -33,6 +33,7 @@ export default function DatasetsPage() {
 
   const [datasets, setDatasets] = useState<any[]>([]);
   const [loadingDatasets, setLoadingDatasets] = useState(false);
+  const [datasetListError, setDatasetListError] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<any | null>(null);
 
   const fetchDatasetList = useCallback(async () => {
@@ -42,9 +43,18 @@ export default function DatasetsPage() {
       if (res.ok) {
         const json = await res.json();
         setDatasets(json?.datasets || []);
+        setDatasetListError(null);
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        setDatasetListError(errJson?.detail || `Unable to list datasets (HTTP ${res.status}).`);
       }
-    } catch {
-      // ignore
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to reach dataset backend.';
+      setDatasetListError(
+        msg === 'Load failed' || msg === 'Network Error'
+          ? 'Unable to connect to local Agentix dataset engine. Please retry.'
+          : msg
+      );
     } finally {
       setLoadingDatasets(false);
     }
@@ -420,6 +430,18 @@ export default function DatasetsPage() {
             Refresh
           </Button>
         </div>
+
+        {datasetListError && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-600 dark:text-rose-400 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle size={14} className="shrink-0" />
+              <span>{datasetListError}</span>
+            </div>
+            <Button variant="outline" size="sm" onClick={fetchDatasetList}>
+              Retry
+            </Button>
+          </div>
+        )}
 
         {datasets.length === 0 ? (
           <div className="p-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] text-xs text-[var(--text-secondary)]">

@@ -38,6 +38,7 @@ export default function DocumentsIntelligencePage() {
   const [activeTab, setActiveTab] = useState<'pages' | 'tables' | 'qa'>('pages');
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -57,12 +58,21 @@ export default function DocumentsIntelligencePage() {
         const json = await res.json();
         const docs = json?.data?.documents || [];
         setDocuments(docs);
+        setLoadError(null);
         if (!selectedDocId && docs.length > 0) {
           setSelectedDocId(docs[0].id);
         }
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        setLoadError(errJson?.detail || `Failed to load documents (HTTP ${res.status}).`);
       }
-    } catch {
-      // ignore transient poll failures
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach document backend.';
+      setLoadError(
+        msg === 'Load failed'
+          ? 'Unable to connect to local Agentix document service. Please verify the local engine is running and retry.'
+          : msg
+      );
     }
   }, [selectedDocId]);
 
@@ -74,7 +84,7 @@ export default function DocumentsIntelligencePage() {
         setDetail(json?.data || null);
       }
     } catch {
-      // ignore
+      // ignore transient poll failures
     }
   }, []);
 
@@ -123,7 +133,12 @@ export default function DocumentsIntelligencePage() {
       }
       await fetchDocuments();
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Document upload failed.');
+      const rawMsg = err instanceof Error ? err.message : 'Document upload failed.';
+      setUploadError(
+        rawMsg === 'Load failed'
+          ? 'Unable to reach local Agentix backend while uploading document. Please ensure the desktop backend is running and retry.'
+          : rawMsg
+      );
     } finally {
       setUploading(false);
     }
@@ -285,10 +300,23 @@ export default function DocumentsIntelligencePage() {
         </div>
       </div>
 
-      {uploadError && (
-        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-600 dark:text-red-400 flex items-center gap-2">
-          <AlertTriangle size={14} />
-          <span>{uploadError}</span>
+      {(uploadError || loadError) && (
+        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-600 dark:text-red-400 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={14} className="shrink-0" />
+            <span>{uploadError || loadError}</span>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setUploadError(null);
+              setLoadError(null);
+              fetchDocuments();
+            }}
+          >
+            Retry
+          </Button>
         </div>
       )}
 

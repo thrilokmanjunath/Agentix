@@ -1,11 +1,14 @@
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use tauri::menu::{MenuBuilder, SubmenuBuilder};
 use tauri::{Emitter, Manager, RunEvent, State};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
@@ -109,9 +112,24 @@ fn sanitize_log_line(raw: &str) -> String {
     trimmed.to_string()
 }
 
-fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, line: String) {
+fn append_log_to_disk(log_path: &PathBuf, line: &str) {
     if line.is_empty() {
         return;
+    }
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = writeln!(file, "{}", line);
+    }
+}
+
+fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, log_path: Option<&PathBuf>, line: String) {
+    if line.is_empty() {
+        return;
+    }
+    if let Some(path) = log_path {
+        append_log_to_disk(path, &line);
     }
     if let Ok(mut guard) = logs.lock() {
         if guard.len() >= 500 {
@@ -121,9 +139,54 @@ fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, line: String) {
     }
 }
 
+fn handle_stdout_line(
+    raw_line: &str,
+    app_inner: &tauri::AppHandle,
+    state_inner: &AppState,
+    log_path: &PathBuf,
+) {
+    let safe_line = sanitize_log_line(raw_line);
+    if !safe_line.is_empty() {
+        println!("[SIDECAR] {}", safe_line);
+        push_log(&state_inner.logs, Some(log_path), safe_line);
+    }
+
+    if raw_line.contains("[AGENTIX_BACKEND_READY]") {
+        let mut port = 0u16;
+        let mut parsed_dir = String::new();
+        let mut pid = 0u32;
+
+        for part in raw_line.split_whitespace() {
+            if let Some(v) = part.strip_prefix("PORT=") {
+                port = v.parse().unwrap_or(0);
+            } else if let Some(v) = part.strip_prefix("DATA_DIR=") {
+                parsed_dir = v.to_string();
+            } else if let Some(v) = part.strip_prefix("PID=") {
+                pid = v.parse().unwrap_or(0);
+            }
+        }
+
+        if port > 0 {
+            if let Ok(mut lock) = state_inner.info.lock() {
+                lock.port = port;
+                if !parsed_dir.is_empty() {
+                    lock.data_dir = parsed_dir;
+                }
+                lock.pid = pid;
+                lock.is_ready = true;
+                lock.status = "running".to_string();
+                lock.last_error = None;
+            }
+            let _ = app_inner.emit("backend-ready", port);
+            let _ = app_inner.emit("backend-status", "running");
+        }
+    }
+}
+
 fn spawn_sidecar(app_handle: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
     let data_dir = resolve_app_data_dir(app_handle);
     let data_dir_str = data_dir.to_string_lossy().to_string();
+    let log_path = data_dir.join("logs").join("desktop_sidecar.log");
     let jwt_secret = ensure_jwt_secret(&data_dir);
 
     let session_token = {
@@ -136,7 +199,7 @@ fn spawn_sidecar(app_handle: &tauri::AppHandle, state: &AppState) -> Result<(), 
         info.token.clone()
     };
 
-    let cmd = app_handle
+    let mut cmd = app_handle
         .shell()
         .sidecar("agentix-backend")
         .map_err(|e| format!("Sidecar lookup failed: {}", e))?
@@ -152,7 +215,55 @@ fn spawn_sidecar(app_handle: &tauri::AppHandle, state: &AppState) -> Result<(), 
         .env("ENVIRONMENT", "production")
         .env("AGENTIX_DESKTOP_MODE", "true")
         .env("AGENTIX_DATA_DIR", &data_dir_str)
-        .env("PYTHONUNBUFFERED", "1");
+        .env("PYTHONUNBUFFERED", "1")
+        .env("NO_PROXY", "127.0.0.1,localhost,::1")
+        .env("no_proxy", "127.0.0.1,localhost,::1");
+
+    // Scrub stale ephemeral TLS CA bundles or unreachable local proxy env vars inherited from parent shells
+    for ca_var in ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"] {
+        if let Ok(val) = std::env::var(ca_var) {
+            let trimmed = val.trim();
+            if trimmed.is_empty() || trimmed.contains("proxy_cert_") || !std::path::Path::new(trimmed).exists() {
+                std::env::remove_var(ca_var);
+                cmd = cmd.env(ca_var, "");
+            }
+        }
+    }
+    for proxy_var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+        if let Ok(val) = std::env::var(proxy_var) {
+            let lower = val.trim().to_lowercase();
+            let stripped = lower
+                .strip_prefix("http://")
+                .or_else(|| lower.strip_prefix("https://"))
+                .unwrap_or(&lower)
+                .trim_end_matches('/');
+            if stripped.starts_with("127.0.0.1:") || stripped.starts_with("localhost:") {
+                let reachable = stripped
+                    .parse::<std::net::SocketAddr>()
+                    .or_else(|_| stripped.replace("localhost:", "127.0.0.1:").parse::<std::net::SocketAddr>())
+                    .map(|addr| std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok())
+                    .unwrap_or(false);
+                if !reachable {
+                    std::env::remove_var(proxy_var);
+                    cmd = cmd.env(proxy_var, "");
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let existing_path = std::env::var("PATH").unwrap_or_default();
+        let enriched_path = if existing_path.is_empty() {
+            "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/Applications/Ollama.app/Contents/Resources:/usr/bin:/bin:/usr/sbin:/sbin".to_string()
+        } else {
+            format!(
+                "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/Applications/Ollama.app/Contents/Resources:{}",
+                existing_path
+            )
+        };
+        cmd = cmd.env("PATH", enriched_path);
+    }
 
     let (mut rx, child) = cmd
         .spawn()
@@ -166,53 +277,30 @@ fn spawn_sidecar(app_handle: &tauri::AppHandle, state: &AppState) -> Result<(), 
     let state_inner = state.clone();
 
     tauri::async_runtime::spawn(async move {
+        let mut stdout_buf = String::new();
         while let Some(event) = rx.recv().await {
             match event {
                 CommandEvent::Stdout(bytes) => {
-                    let raw_line = String::from_utf8_lossy(&bytes).to_string();
-                    let safe_line = sanitize_log_line(&raw_line);
-                    println!("[SIDECAR] {}", safe_line);
-                    push_log(&state_inner.logs, safe_line.clone());
-
-                    if raw_line.contains("[AGENTIX_BACKEND_READY]") {
-                        let mut port = 0u16;
-                        let mut parsed_dir = String::new();
-                        let mut pid = 0u32;
-
-                        for part in raw_line.split_whitespace() {
-                            if let Some(v) = part.strip_prefix("PORT=") {
-                                port = v.parse().unwrap_or(0);
-                            } else if let Some(v) = part.strip_prefix("DATA_DIR=") {
-                                parsed_dir = v.to_string();
-                            } else if let Some(v) = part.strip_prefix("PID=") {
-                                pid = v.parse().unwrap_or(0);
-                            }
-                        }
-
-                        if port > 0 {
-                            if let Ok(mut lock) = state_inner.info.lock() {
-                                lock.port = port;
-                                if !parsed_dir.is_empty() {
-                                    lock.data_dir = parsed_dir;
-                                }
-                                lock.pid = pid;
-                                lock.is_ready = true;
-                                lock.status = "running".to_string();
-                                lock.last_error = None;
-                            }
-                            let _ = app_inner.emit("backend-ready", port);
-                            let _ = app_inner.emit("backend-status", "running");
-                        }
+                    stdout_buf.push_str(&String::from_utf8_lossy(&bytes));
+                    while let Some(newline_idx) = stdout_buf.find('\n') {
+                        let line = stdout_buf[..newline_idx].trim_end_matches('\r').to_string();
+                        stdout_buf.drain(..=newline_idx);
+                        handle_stdout_line(&line, &app_inner, &state_inner, &log_path);
                     }
                 }
                 CommandEvent::Stderr(bytes) => {
                     let line = sanitize_log_line(&String::from_utf8_lossy(&bytes));
                     if !line.is_empty() {
                         eprintln!("[SIDECAR STDERR] {}", line);
-                        push_log(&state_inner.logs, format!("[ERR] {}", line));
+                        push_log(&state_inner.logs, Some(&log_path), format!("[ERR] {}", line));
                     }
                 }
                 CommandEvent::Terminated(payload) => {
+                    if !stdout_buf.trim().is_empty() {
+                        let rem = stdout_buf.trim().to_string();
+                        stdout_buf.clear();
+                        handle_stdout_line(&rem, &app_inner, &state_inner, &log_path);
+                    }
                     if let Ok(mut child_guard) = state_inner.child.lock() {
                         *child_guard = None;
                     }
@@ -229,7 +317,11 @@ fn spawn_sidecar(app_handle: &tauri::AppHandle, state: &AppState) -> Result<(), 
                         .code
                         .map(|c| format!("exit code {}", c))
                         .unwrap_or_else(|| "signal termination".to_string());
-                    push_log(&state_inner.logs, format!("[SUPERVISOR] Sidecar exited unexpectedly ({})", code_desc));
+                    push_log(
+                        &state_inner.logs,
+                        Some(&log_path),
+                        format!("[SUPERVISOR] Sidecar exited unexpectedly ({})", code_desc),
+                    );
 
                     let next_attempt = {
                         if let Ok(mut lock) = state_inner.info.lock() {
@@ -255,7 +347,11 @@ fn spawn_sidecar(app_handle: &tauri::AppHandle, state: &AppState) -> Result<(), 
                         tokio::time::sleep(Duration::from_secs(next_attempt as u64)).await;
                         if !state_inner.shutting_down.load(Ordering::SeqCst) {
                             if let Err(err) = spawn_sidecar(&app_inner, &state_inner) {
-                                push_log(&state_inner.logs, format!("[SUPERVISOR] Auto-restart failed: {}", err));
+                                push_log(
+                                    &state_inner.logs,
+                                    Some(&log_path),
+                                    format!("[SUPERVISOR] Auto-restart failed: {}", err),
+                                );
                                 if let Ok(mut lock) = state_inner.info.lock() {
                                     lock.status = "error".to_string();
                                     lock.last_error = Some(err);
@@ -474,6 +570,36 @@ fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("Only http:// and https:// URLs are permitted.".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn trigger_shutdown(state: State<'_, AppState>) -> Result<(), String> {
     let (port, token) = {
         let info = state.info.lock().map_err(|e| e.to_string())?;
@@ -526,13 +652,46 @@ pub fn run() {
             get_sidecar_logs,
             restart_backend,
             open_data_folder,
+            open_external_url,
             trigger_shutdown
         ])
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            {
+                let app_menu = SubmenuBuilder::new(app, "Agentix")
+                    .about(None)
+                    .separator()
+                    .services()
+                    .separator()
+                    .hide()
+                    .hide_others()
+                    .show_all()
+                    .separator()
+                    .quit()
+                    .build()?;
+                let edit_menu = SubmenuBuilder::new(app, "Edit")
+                    .undo()
+                    .redo()
+                    .separator()
+                    .cut()
+                    .copy()
+                    .paste()
+                    .select_all()
+                    .build()?;
+                let window_menu = SubmenuBuilder::new(app, "Window")
+                    .minimize()
+                    .close_window()
+                    .build()?;
+                let menu = MenuBuilder::new(app)
+                    .items(&[&app_menu, &edit_menu, &window_menu])
+                    .build()?;
+                app.set_menu(menu)?;
+            }
+
             let handle = app.handle().clone();
             if let Err(err) = spawn_sidecar(&handle, &setup_state) {
                 eprintln!("[AGENTIX DESKTOP] {}", err);
-                push_log(&setup_state.logs, err.clone());
+                push_log(&setup_state.logs, None, err.clone());
                 if let Ok(mut lock) = setup_state.info.lock() {
                     lock.status = "error".to_string();
                     lock.last_error = Some(err);
@@ -544,13 +703,23 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 let state = window.state::<AppState>();
                 shutdown_sidecar_blocking(state.inner());
+                window.app_handle().exit(0);
             }
         })
         .build(tauri::generate_context!())
         .expect("error while building Agentix desktop application");
 
     let exit_state = app_state.clone();
-    app.run(move |_app_handle, event| {
+    app.run(move |app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { has_visible_windows, .. } = &event {
+            if !has_visible_windows {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+        }
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             shutdown_sidecar_blocking(&exit_state);
         }

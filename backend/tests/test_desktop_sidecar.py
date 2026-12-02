@@ -65,10 +65,24 @@ def test_desktop_sidecar_lifecycle():
             assert port is not None and port > 0, "Failed to capture port from handshake"
             assert Path(data_dir_out).resolve() == Path(tmpdir).resolve()
 
-            # Public health probe (no token needed)
+            # Public health probe (no token needed, no HSTS on plain HTTP loopback)
             r_health = requests.get(f"http://127.0.0.1:{port}/health", timeout=5)
             assert r_health.status_code == 200
             assert r_health.json()["status"] == "success"
+            assert "strict-transport-security" not in {k.lower(): v for k, v in r_health.headers.items()}
+
+            # Preflight CORS from tauri://localhost with custom desktop/browser headers
+            r_preflight = requests.options(
+                f"http://127.0.0.1:{port}/api/v1/platform/ai/status",
+                headers={
+                    "Origin": "tauri://localhost",
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "Authorization, X-Agentix-Token, Cache-Control",
+                },
+                timeout=5,
+            )
+            assert r_preflight.status_code in (200, 204)
+            assert r_preflight.headers.get("access-control-allow-origin") == "tauri://localhost"
 
             # Protected endpoint without token -> 403 Forbidden with CORS header preserved
             r_unauth = requests.get(

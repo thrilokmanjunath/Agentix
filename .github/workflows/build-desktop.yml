@@ -141,30 +141,10 @@ jobs:
           fi
 
           if [ -d "$APP_PATH" ]; then
-            TS_FLAG="--timestamp=none"
-            if [ "$SIGN_ID" != "-" ]; then
-              TS_FLAG="--timestamp"
-              echo "Signing nested frameworks and libraries for notarization..."
-              find "$APP_PATH/Contents" \( -name "*.dylib" -o -name "*.so" \) -type f -exec codesign --force --options runtime "$TS_FLAG" -s "$SIGN_ID" {} \;
-            fi
-            echo "Sealing and signing $APP_PATH (identity=$SIGN_ID)..."
-            find "$APP_PATH/Contents/MacOS" -type f -perm -111 -exec codesign --force --options runtime "$TS_FLAG" --entitlements packaging/macos/entitlements.plist -s "$SIGN_ID" {} \;
-            codesign --force --deep --options runtime "$TS_FLAG" --entitlements packaging/macos/entitlements.plist -s "$SIGN_ID" "$APP_PATH"
-            codesign --verify --deep --strict --verbose=4 "$APP_PATH"
-
             mkdir -p release-artifacts
             OUT_DMG="release-artifacts/Agentix-${VERSION}-${{ matrix.platform.arch_label }}.dmg"
-            rm -rf /tmp/agentix-dmg-staging && mkdir -p /tmp/agentix-dmg-staging
-            cp -R "$APP_PATH" /tmp/agentix-dmg-staging/
-            ln -s /Applications /tmp/agentix-dmg-staging/Applications
-            hdiutil create -volname "Agentix" -srcfolder /tmp/agentix-dmg-staging -ov -format UDZO "$OUT_DMG"
-            codesign --force "$TS_FLAG" -s "$SIGN_ID" "$OUT_DMG"
-            rm -rf /tmp/agentix-dmg-staging
-
-            if [ "$SIGN_ID" != "-" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-              xcrun notarytool submit "$OUT_DMG" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
-              xcrun stapler staple "$OUT_DMG"
-            fi
+            chmod +x packaging/macos/sign_and_notarize.sh
+            APPLE_SIGNING_IDENTITY="$SIGN_ID" ./packaging/macos/sign_and_notarize.sh "$APP_PATH" "$OUT_DMG"
           fi
 
       - name: Generate Checksums (macOS)

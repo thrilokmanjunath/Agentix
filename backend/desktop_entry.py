@@ -14,6 +14,7 @@ Features:
 import argparse
 import asyncio
 import json
+import multiprocessing
 import os
 import secrets
 import signal
@@ -200,6 +201,8 @@ class DesktopTokenASIMiddleware:
             resp_headers = [(b"content-type", b"application/json")]
             if origin and (
                 origin in self.allowed_origins
+                or origin == "tauri://localhost"
+                or origin in ("http://tauri.localhost", "https://tauri.localhost")
                 or origin.startswith("http://127.0.0.1:")
                 or origin.startswith("http://localhost:")
             ):
@@ -220,6 +223,27 @@ class DesktopTokenASIMiddleware:
 
 
 def main():
+    multiprocessing.freeze_support()
+    try:
+        from core.services.http_utils import sanitize_tls_and_proxy_env
+        sanitize_tls_and_proxy_env()
+    except Exception:
+        pass
+
+    if sys.platform == "darwin":
+        extra_paths = [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/Applications/Ollama.app/Contents/Resources",
+        ]
+        current_path = os.environ.get("PATH", "")
+        parts = [p for p in current_path.split(os.pathsep) if p]
+        for p in reversed(extra_paths):
+            if p not in parts and os.path.isdir(p):
+                parts.insert(0, p)
+        os.environ["PATH"] = os.pathsep.join(parts)
+
     args = parse_arguments()
     if args.smoke_check:
         sys.exit(_run_smoke_check())
@@ -283,7 +307,7 @@ def main():
     if args.cors_origin:
         allowed_origins.extend([o.strip() for o in args.cors_origin.split(",") if o.strip()])
     os.environ["ALLOWED_ORIGINS"] = ",".join(allowed_origins)
-    os.environ.setdefault("ALLOWED_ORIGIN_REGEX", r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
+    os.environ.setdefault("ALLOWED_ORIGIN_REGEX", r"^(https?://(127\.0\.0\.1|localhost|tauri\.localhost)(:\d+)?|tauri://localhost)$")
 
     # 4. Import Core Application
     import uvicorn
@@ -350,4 +374,5 @@ def main():
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     main()
