@@ -2,6 +2,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
 from core.agents.base import BaseAgent
 from core.engines.base import ProcessingEngine
+import os
 import pandas as pd
 import numpy as np
 
@@ -168,6 +169,13 @@ class ProfilingAgent(BaseAgent[ProfilingInput, ProfilingOutput]):
 
         token = current_user_id.set(validated_data.user_id)
         try:
+            dataset_info = data_service.get_dataset(validated_data.dataset_name) or {}
+            canonical = dataset_info.get("raw_parquet_path")
+            if canonical and os.path.exists(canonical):
+                # Single-pass, bounded-memory profile of the canonical Parquet
+                # (previously the raw CSV was parsed a second time here).
+                from core.engines.columnar import profile_parquet
+                return ProfilingOutput(**profile_parquet(canonical, validated_data.dataset_name))
             if validated_data.file_path:
                 loaded = engine.load_dataset(validated_data.file_path)
             else:

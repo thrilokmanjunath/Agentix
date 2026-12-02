@@ -278,6 +278,35 @@ def reap_stale_document_jobs():
         db.close()
 
 
+_QUERY_INDEXES = (
+    # (index name, table, columns) - chosen from real query patterns:
+    # job polling (pipeline_stages by run_id), _latest_dataset_and_run,
+    # ownership filters on datasets/workflow runs, session checks per request.
+    ("ix_pipeline_stages_run_id", "pipeline_stages", "run_id"),
+    ("ix_workflow_runs_dataset_id", "workflow_runs", "dataset_id"),
+    ("ix_workflow_runs_owner_id", "workflow_runs", "owner_id"),
+    ("ix_datasets_owner_id", "datasets", "owner_id"),
+    ("ix_chat_messages_conversation_created", "chat_messages", "conversation_id, created_at"),
+)
+
+
+def ensure_query_indexes():
+    from sqlalchemy import inspect as _inspect
+
+    try:
+        tables = set(_inspect(engine).get_table_names())
+    except Exception:
+        return
+    with engine.begin() as conn:
+        for name, table, cols in _QUERY_INDEXES:
+            if table not in tables:
+                continue
+            try:
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({cols})"))
+            except Exception as exc:
+                logger.warning("Could not create index %s: %s", name, exc)
+
+
 def _run_identity_migration():
     try:
         from core.auth.identity_migration import migrate_identity_engine
@@ -299,6 +328,7 @@ def init_db():
     if wait_for_db():
         Base.metadata.create_all(bind=engine)
         _migrate_add_missing_columns()
+        ensure_query_indexes()
         ensure_sqlite_fts()
         logger.info("Database schema initialized.")
         ensure_guest_user()

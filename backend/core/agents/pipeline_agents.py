@@ -44,28 +44,62 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
         return PipelineInput(**data) if isinstance(data, dict) else data
         
     def execute(self, validated_data: PipelineInput, engine: ProcessingEngine) -> PipelineOutput:
+        from core.engines.columnar import csv_to_parquet, ml_max_rows, parquet_shape, sample_parquet
+        from core.engines.format_detector import DatasetFormat, FormatDetector
+
         file_path = validated_data.file_path
         parquet_path = f"{file_path}.parquet"
-        
-        # We rely on engine to abstract chunked vs full read
-        data_obj = engine.load_dataset(file_path)
-        engine.save_dataset(data_obj, parquet_path)
-        
-        # Retrieve metadata directly from Parquet file to preserve memory for large datasets (500MB+)
-        try:
-            import pyarrow.parquet as pq
-            pf = pq.ParquetFile(parquet_path)
-            rows = pf.metadata.num_rows
-            cols = pf.metadata.num_columns
-            target_column = pf.schema.names[-1]
-        except Exception:
-            # Fallback to engine compute if parquet metadata inspection fails
-            df = engine.compute(engine.load_dataset(parquet_path))
-            rows, cols = df.shape
-            target_column = df.columns[-1]
+        ingest: Dict[str, Any] = {}
 
-        data_service.store_dataset(validated_data.dataset_name, {"parquet_path": parquet_path, "target_column": target_column}, change_summary="Parsed dataset to parquet")
-        return PipelineOutput(status="success", message="Parsed and stored as Parquet", result={"rows": rows, "cols": cols, "parquet_path": parquet_path, "target_column": target_column})
+        meta = FormatDetector.validate_and_detect(file_path)
+        if meta.format in (DatasetFormat.CSV, DatasetFormat.TSV):
+            # Streaming Arrow conversion: bounded memory regardless of file size.
+            delimiter = meta.delimiter or ("," if meta.format == DatasetFormat.CSV else "\t")
+            ingest = csv_to_parquet(file_path, parquet_path, delimiter=delimiter, encoding=meta.encoding or "utf-8")
+            ingest["engine"] = "arrow-streaming"
+        else:
+            # JSON/XLSX/Parquet keep the format-specific loaders.
+            data_obj = engine.load_dataset(file_path)
+            engine.save_dataset(data_obj, parquet_path)
+            del data_obj
+            ingest["engine"] = type(engine).__name__
+
+        rows, cols = parquet_shape(parquet_path)
+        import pyarrow.parquet as pq
+        target_column = pq.ParquetFile(parquet_path).schema_arrow.names[-1]
+
+        # Canonical full-fidelity copy (preview, profiling, reports) vs. the
+        # working copy for cleaning/FE/AutoML: above AGENTIX_ML_MAX_ROWS the
+        # working copy is a uniform random sample, reported explicitly.
+        working_path = parquet_path
+        sample_info = {"sampled": False, "rows": rows, "source_rows": rows}
+        cap = ml_max_rows()
+        if rows > cap:
+            working_path = f"{parquet_path}.mlsample.parquet"
+            sample_info = sample_parquet(parquet_path, working_path, cap)
+
+        size_bytes = os.path.getsize(file_path) if file_path and os.path.exists(file_path) else 0
+        data_service.store_dataset(
+            validated_data.dataset_name,
+            {
+                "parquet_path": working_path,
+                "raw_parquet_path": parquet_path,
+                "target_column": target_column,
+                "rows": rows,
+                "columns": cols,
+                "size_bytes": size_bytes,
+                "ml_sample": sample_info,
+            },
+            change_summary="Parsed dataset to parquet",
+        )
+        return PipelineOutput(status="success", message="Parsed and stored as Parquet", result={
+            "rows": rows,
+            "cols": cols,
+            "parquet_path": parquet_path,
+            "target_column": target_column,
+            "ingestion": ingest,
+            "ml_working_set": sample_info,
+        })
 
     def cleanup(self) -> None:
         pass
@@ -173,7 +207,14 @@ class EDAAgent(BaseAgent[PipelineInput, PipelineOutput]):
                 "skew": 0.0 if pd.isna(skew) else float(skew),
             }
 
-        return PipelineOutput(status="success", message="EDA complete", result={"correlations": corr_matrix, "statistics": statistics})
+        sample_info = dataset_info.get("ml_sample") or {}
+        return PipelineOutput(status="success", message="EDA complete", result={
+            "correlations": corr_matrix,
+            "statistics": statistics,
+            "computed_on_rows": int(len(df)),
+            "sampled": bool(sample_info.get("sampled")),
+            "source_rows": sample_info.get("source_rows", int(len(df))),
+        })
 
     def cleanup(self) -> None:
         pass
@@ -416,11 +457,13 @@ class ReportAgent(BaseAgent[PipelineInput, PipelineOutput]):
             "message": "PDF export is not implemented yet. The summary below reflects this run's real pipeline results.",
         }
 
-        if parquet_path:
+        shape_path = dataset_info.get("raw_parquet_path") or parquet_path
+        if shape_path:
             try:
-                df = engine.compute(engine.load_dataset(parquet_path))
-                summary["rows"] = int(df.shape[0])
-                summary["cols"] = int(df.shape[1])
+                from core.engines.columnar import parquet_shape
+                r, c = parquet_shape(shape_path)  # Parquet footer only - no data load
+                summary["rows"] = int(r)
+                summary["cols"] = int(c)
             except Exception:
                 pass
 

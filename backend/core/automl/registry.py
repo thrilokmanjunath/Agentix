@@ -3,6 +3,8 @@ Agentix AutoML Engine - Algorithm Registry
 Central catalog of all available machine learning, clustering, decomposition,
 and time-series algorithms with instantiated factory constructors and metadata.
 """
+from core.engines.columnar import ml_n_jobs
+
 
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -138,7 +140,7 @@ class AlgorithmRegistry:
         # 3. Random Forest Classifier
         def make_random_forest_clf(**kwargs):
             from sklearn.ensemble import RandomForestClassifier
-            params = {"n_estimators": 100, "max_depth": 15, "random_state": 42, "n_jobs": -1}
+            params = {"n_estimators": 100, "max_depth": 15, "random_state": 42, "n_jobs": ml_n_jobs()}
             params.update(kwargs)
             return RandomForestClassifier(**params)
 
@@ -162,7 +164,7 @@ class AlgorithmRegistry:
         # 4. Extra Trees Classifier
         def make_extra_trees_clf(**kwargs):
             from sklearn.ensemble import ExtraTreesClassifier
-            params = {"n_estimators": 100, "max_depth": 15, "random_state": 42, "n_jobs": -1}
+            params = {"n_estimators": 100, "max_depth": 15, "random_state": 42, "n_jobs": ml_n_jobs()}
             params.update(kwargs)
             return ExtraTreesClassifier(**params)
 
@@ -236,7 +238,7 @@ class AlgorithmRegistry:
         # 7. K-Nearest Neighbors Classifier
         def make_knn_clf(**kwargs):
             from sklearn.neighbors import KNeighborsClassifier
-            params = {"n_neighbors": 5, "weights": "distance", "n_jobs": -1}
+            params = {"n_neighbors": 5, "weights": "distance", "n_jobs": ml_n_jobs()}
             params.update(kwargs)
             return KNeighborsClassifier(**params)
 
@@ -331,7 +333,7 @@ class AlgorithmRegistry:
         # 11. LightGBM (if available)
         if LIGHTGBM_AVAILABLE:
             def make_lgbm_clf(**kwargs):
-                params = {"n_estimators": 100, "learning_rate": 0.05, "random_state": 42, "verbose": -1, "n_jobs": -1}
+                params = {"n_estimators": 100, "learning_rate": 0.05, "random_state": 42, "verbose": -1, "n_jobs": ml_n_jobs()}
                 params.update(kwargs)
                 return LGBMClassifier(**params)
 
@@ -478,7 +480,7 @@ class AlgorithmRegistry:
         # 6. Random Forest Regressor
         def make_random_forest_reg(**kwargs):
             from sklearn.ensemble import RandomForestRegressor
-            params = {"n_estimators": 100, "max_depth": 15, "random_state": 42, "n_jobs": -1}
+            params = {"n_estimators": 100, "max_depth": 15, "random_state": 42, "n_jobs": ml_n_jobs()}
             params.update(kwargs)
             return RandomForestRegressor(**params)
 
@@ -502,7 +504,7 @@ class AlgorithmRegistry:
         # 7. Extra Trees Regressor
         def make_extra_trees_reg(**kwargs):
             from sklearn.ensemble import ExtraTreesRegressor
-            params = {"n_estimators": 100, "max_depth": 15, "random_state": 42, "n_jobs": -1}
+            params = {"n_estimators": 100, "max_depth": 15, "random_state": 42, "n_jobs": ml_n_jobs()}
             params.update(kwargs)
             return ExtraTreesRegressor(**params)
 
@@ -649,7 +651,7 @@ class AlgorithmRegistry:
         # 3. DBSCAN
         def make_dbscan(**kwargs):
             from sklearn.cluster import DBSCAN
-            params = {"eps": kwargs.get("eps", 0.5), "min_samples": kwargs.get("min_samples", 5), "n_jobs": -1}
+            params = {"eps": kwargs.get("eps", 0.5), "min_samples": kwargs.get("min_samples", 5), "n_jobs": ml_n_jobs()}
             return DBSCAN(**params)
 
         self.register(

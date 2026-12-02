@@ -36,6 +36,8 @@ import psutil
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 CHUNK = 8 * 1024 * 1024
+TIER_TIMEOUT = 1800
+PROTOCOL = 1  # set by --protocol; v2 = offset writes / resumable (new backend only)
 
 
 def generate_csv(path: Path, target_mb: int, seed: int = 7) -> int:
@@ -136,7 +138,10 @@ def run_one(csv_path: Path, size_mb: int) -> dict:
             total = csv_path.stat().st_size
             n_chunks = (total + CHUNK - 1) // CHUNK
             t0 = time.perf_counter()
-            r = c.post("/api/v1/dataset/upload/init", json={"file_name": csv_path.name, "total_chunks": n_chunks, "total_size": total})
+            init_body = {"file_name": csv_path.name, "total_chunks": n_chunks, "total_size": total}
+            if PROTOCOL == 2:
+                init_body["chunk_size"] = CHUNK
+            r = c.post("/api/v1/dataset/upload/init", json=init_body)
             if r.status_code != 200:
                 result.update(status="rejected_at_init", http=r.status_code, error=r.text[:300])
                 return result
@@ -157,7 +162,7 @@ def run_one(csv_path: Path, size_mb: int) -> dict:
             ds_name = body.get("dataset_name")
             status = None
             poll_lat = []
-            while time.perf_counter() - t_up < 1800:
+            while time.perf_counter() - t_up < TIER_TIMEOUT:
                 tp = time.perf_counter()
                 jr = c.get(f"/api/v1/jobs/{job_id}")
                 poll_lat.append((time.perf_counter() - tp) * 1000)
@@ -204,7 +209,12 @@ def main():
     ap.add_argument("--json", default=None)
     ap.add_argument("--datadir", default=None, help="where to put generated CSVs")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--protocol", type=int, default=1, choices=[1, 2])
+    ap.add_argument("--timeout-s", type=int, default=1800, help="per-tier processing timeout")
     a = ap.parse_args()
+    global PROTOCOL, TIER_TIMEOUT
+    PROTOCOL = a.protocol
+    TIER_TIMEOUT = a.timeout_s
     gen_dir = Path(a.datadir or tempfile.mkdtemp(prefix="agentix-gen-"))
     gen_dir.mkdir(parents=True, exist_ok=True)
     out = []

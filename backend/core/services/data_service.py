@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from typing import Any, Dict, Optional
 
 from core.context import current_user_id
@@ -75,6 +76,9 @@ class DataService:
                 dataset.parquet_path = data["parquet_path"]
             if "target_column" in data:
                 dataset.target_column = data["target_column"]
+            for key, col in (("rows", "rows"), ("columns", "columns"), ("size_bytes", "size_bytes")):
+                if data.get(key) is not None:
+                    setattr(dataset, col, int(data[key]))
             if "problem_type" in data:
                 dataset.problem_type = data["problem_type"]
             if "y_test" in data:
@@ -105,6 +109,9 @@ class DataService:
             if not dataset:
                 return None
             result: Dict[str, Any] = {"parquet_path": dataset.parquet_path}
+            raw = (dataset.filepath or "") + ".parquet"
+            if dataset.filepath and os.path.exists(raw):
+                result["raw_parquet_path"] = raw
             if dataset.target_column:
                 result["target_column"] = dataset.target_column
             if dataset.problem_type:

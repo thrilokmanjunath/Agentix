@@ -375,25 +375,64 @@ export const usePlatformStore = create<PlatformState>()(
     try {
       const CHUNK_SIZE = 2 * 1024 * 1024; // 2MB chunks (safe under Vercel's 4.5MB serverless limit)
       const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
-      const MAX_RETRIES = 3;
+      const MAX_RETRIES = 4;
+      // Resumable protocol v2: the upload id is remembered per file so an
+      // interrupted upload (crash, sleep, network drop) continues where it stopped.
+      const resumeKey = `agentix_upload:${file.name}:${file.size}:${file.lastModified}`;
+      let uploadId: string | null = null;
+      let alreadyReceived = new Set<number>();
+      try {
+        const saved = typeof window !== 'undefined' ? localStorage.getItem(resumeKey) : null;
+        if (saved) {
+          const st = await backendAxios.get(`/api/v1/dataset/upload/${saved}/status`);
+          if (st.data?.protocol === 2 && st.data?.total_chunks === totalChunks) {
+            uploadId = saved;
+            alreadyReceived = new Set<number>(st.data.received_chunks || []);
+          }
+        }
+      } catch {
+        uploadId = null;
+      }
 
-      // Init upload
-      const initRes = await backendAxios.post('/api/v1/dataset/upload/init', {
-        file_name: file.name,
-        total_chunks: totalChunks,
-        total_size: file.size
-      });
-      const uploadId = initRes.data.upload_id;
+      if (!uploadId) {
+        const initRes = await backendAxios.post('/api/v1/dataset/upload/init', {
+          file_name: file.name,
+          total_chunks: totalChunks,
+          total_size: file.size,
+          chunk_size: CHUNK_SIZE,
+        });
+        uploadId = initRes.data.upload_id as string;
+        try {
+          localStorage.setItem(resumeKey, uploadId);
+        } catch {
+          /* storage unavailable: upload still works, just not resumable */
+        }
+      }
+
+      const sha256Hex = async (blob: Blob): Promise<string | null> => {
+        try {
+          const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+          return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+        } catch {
+          return null;
+        }
+      };
 
       for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        if (alreadyReceived.has(chunkIndex)) {
+          set({ uploadProgress: Math.round(((chunkIndex + 1) / totalChunks) * 100) });
+          continue;
+        }
         const start = chunkIndex * CHUNK_SIZE;
         const end = Math.min(start + CHUNK_SIZE, file.size);
         const chunk = file.slice(start, end);
+        const digest = await sha256Hex(chunk);
 
         const formData = new FormData();
         formData.append('chunk', chunk);
         formData.append('upload_id', uploadId);
         formData.append('chunk_index', chunkIndex.toString());
+        if (digest) formData.append('chunk_sha256', digest);
 
         let attempt = 0;
         let success = false;
@@ -408,7 +447,7 @@ export const usePlatformStore = create<PlatformState>()(
             if (attempt >= MAX_RETRIES) {
               const errAny = lastChunkError as { response?: { data?: { detail?: string } }; message?: string };
               const detail = errAny?.response?.data?.detail || errAny?.message || 'Unknown upload error';
-              throw new Error(`Failed to upload chunk ${chunkIndex} after ${MAX_RETRIES} attempts: ${detail}`);
+              throw new Error(`Failed to upload chunk ${chunkIndex} after ${MAX_RETRIES} attempts: ${detail}. Retry the upload to resume from this point.`);
             }
             await new Promise(res => setTimeout(res, 1000 * attempt)); // exponential backoff
           }
@@ -422,6 +461,11 @@ export const usePlatformStore = create<PlatformState>()(
         upload_id: uploadId,
         file_name: file.name
       });
+      try {
+        localStorage.removeItem(resumeKey);
+      } catch {
+        /* ignore */
+      }
 
       const { job_id, dataset_name } = completeRes.data;
       set({

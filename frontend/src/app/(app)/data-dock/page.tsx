@@ -243,7 +243,7 @@ export default function DatasetsPage() {
                 {isDragActive ? 'Release dataset to begin ingestion' : 'Ingest Tabular Dataset'}
               </h3>
               <p className="text-[var(--text-secondary)] text-sm max-w-sm mb-6 leading-relaxed">
-                Drag and drop your dataset here or click to browse. Supports CSV, Parquet, and JSON files up to 500MB.
+                Drag and drop your dataset here or click to browse. Supports CSV, TSV, Parquet, JSON/JSONL and XLSX. Large CSV and Parquet files are streamed with bounded memory (limited by free disk space; resumable if interrupted).
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-mono text-[var(--text-secondary)]">
                 <span className="px-2.5 py-1 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">.CSV</span>
