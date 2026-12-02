@@ -21,7 +21,11 @@ SIDECAR="desktop/src-tauri/bin/agentix-backend-${TRIPLE}"
 echo "=== [2/5] Smoke-checking frozen sidecar & signing ==="
 "${SIDECAR}" --smoke-check
 SIGN_ID="${APPLE_SIGNING_IDENTITY:--}"
-codesign --force --options runtime --timestamp=none --entitlements packaging/macos/entitlements.plist -s "${SIGN_ID}" "${SIDECAR}"
+TS_FLAG="--timestamp=none"
+if [ "${SIGN_ID}" != "-" ]; then
+  TS_FLAG="--timestamp"
+fi
+codesign --force --options runtime "${TS_FLAG}" --entitlements packaging/macos/entitlements.plist -s "${SIGN_ID}" "${SIDECAR}"
 
 echo "=== [3/5] Building Next.js desktop static export (AGENTIX_DESKTOP_BUILD=1) ==="
 cd "${REPO_ROOT}/frontend"
@@ -43,8 +47,11 @@ if [ -z "${APP_PATH}" ] || [ ! -d "${APP_PATH}" ]; then
 fi
 
 echo "=== [5/5] Sealing Agentix.app and packaging release/macos/Agentix.dmg ==="
-find "${APP_PATH}/Contents/MacOS" -type f -perm -111 -exec codesign --force --options runtime --timestamp=none --entitlements packaging/macos/entitlements.plist -s "${SIGN_ID}" {} \;
-codesign --force --deep --options runtime --timestamp=none --entitlements packaging/macos/entitlements.plist -s "${SIGN_ID}" "${APP_PATH}"
+if [ "${SIGN_ID}" != "-" ]; then
+  find "${APP_PATH}/Contents" \( -name "*.dylib" -o -name "*.so" \) -type f -exec codesign --force --options runtime "${TS_FLAG}" -s "${SIGN_ID}" {} \;
+fi
+find "${APP_PATH}/Contents/MacOS" -type f -perm -111 -exec codesign --force --options runtime "${TS_FLAG}" --entitlements packaging/macos/entitlements.plist -s "${SIGN_ID}" {} \;
+codesign --force --deep --options runtime "${TS_FLAG}" --entitlements packaging/macos/entitlements.plist -s "${SIGN_ID}" "${APP_PATH}"
 codesign --verify --deep --strict --verbose=4 "${APP_PATH}"
 
 mkdir -p release/macos
@@ -52,7 +59,7 @@ rm -rf /tmp/agentix-dmg-staging && mkdir -p /tmp/agentix-dmg-staging
 cp -R "${APP_PATH}" /tmp/agentix-dmg-staging/
 ln -s /Applications /tmp/agentix-dmg-staging/Applications
 hdiutil create -volname "Agentix" -srcfolder /tmp/agentix-dmg-staging -ov -format UDZO release/macos/Agentix.dmg
-codesign --force --timestamp=none -s "${SIGN_ID}" release/macos/Agentix.dmg || true
+codesign --force "${TS_FLAG}" -s "${SIGN_ID}" release/macos/Agentix.dmg || true
 rm -rf /tmp/agentix-dmg-staging
 
 mkdir -p release

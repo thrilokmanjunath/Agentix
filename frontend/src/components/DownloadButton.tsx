@@ -56,6 +56,7 @@ const PLATFORMS: PlatformOption[] = [
 
 export default function DownloadButton({ className = '' }: { className?: string }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [showGatekeeperHelp, setShowGatekeeperHelp] = useState(false);
   const [selectedPlatform, setSelectedPlatform] = useState<PlatformOption>(PLATFORMS[0]);
 
   useEffect(() => {
@@ -77,6 +78,11 @@ export default function DownloadButton({ className = '' }: { className?: string 
       <div className="inline-flex rounded-xl shadow-sm border border-stone-800 bg-stone-900 text-white overflow-hidden">
         <a
           href={selectedPlatform.href}
+          onClick={() => {
+            if (selectedPlatform.id.startsWith('mac-')) {
+              setShowGatekeeperHelp(true);
+            }
+          }}
           className="inline-flex items-center gap-2.5 px-5 py-3 text-sm font-semibold hover:bg-stone-800 transition"
           title={`Download ${selectedPlatform.downloadName}`}
         >
@@ -97,6 +103,28 @@ export default function DownloadButton({ className = '' }: { className?: string 
         </button>
       </div>
 
+      {showGatekeeperHelp && (
+        <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 shadow-2xl p-4 text-left space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="text-xs font-semibold text-stone-900 dark:text-stone-100">
+              Opening Agentix on macOS (15+)
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowGatekeeperHelp(false)}
+              className="text-xs text-stone-400 hover:text-stone-700 dark:hover:text-stone-200"
+              aria-label="Close installation instructions"
+            >
+              ✕
+            </button>
+          </div>
+          <p className="text-[11px] leading-relaxed text-stone-600 dark:text-stone-400">
+            If macOS displays <strong>&ldquo;Apple could not verify&rdquo;</strong> for an ad-hoc build:
+            click <strong>Done</strong>, open <strong>System Settings &rarr; Privacy &amp; Security</strong>, scroll down, and click <strong>Open Anyway</strong>.
+          </p>
+        </div>
+      )}
+
       {/* Dropdown Menu */}
       {isOpen && (
         <>
@@ -116,6 +144,9 @@ export default function DownloadButton({ className = '' }: { className?: string 
                   onClick={() => {
                     setSelectedPlatform(platform);
                     setIsOpen(false);
+                    if (platform.id.startsWith('mac-')) {
+                      setShowGatekeeperHelp(true);
+                    }
                   }}
                   className={`flex items-start gap-3 p-2.5 rounded-xl text-left transition ${
                     isSelected
@@ -141,11 +172,8 @@ export default function DownloadButton({ className = '' }: { className?: string 
                 <span>Desktop Installation Notes:</span>
               </div>
               <p className="leading-tight text-stone-600 dark:text-stone-400">
-                macOS: if prompted, right-click Agentix &amp; click <strong>Open</strong>, or run:
+                macOS (15+): if &ldquo;Apple could not verify&rdquo; appears, click <strong>Done</strong>, then open <strong>System Settings &rarr; Privacy &amp; Security &rarr; Open Anyway</strong>.
               </p>
-              <code className="block bg-stone-900 text-amber-300 p-1.5 rounded font-mono select-all text-[9.5px]">
-                xattr -cr /Applications/Agentix.app
-              </code>
               <p className="leading-tight text-stone-600 dark:text-stone-400 pt-0.5">
                 Windows: if SmartScreen appears, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.
               </p>
