@@ -89,6 +89,32 @@ fn ensure_jwt_secret(data_dir: &PathBuf) -> String {
     fresh
 }
 
+/// Non-secret tag identifying sidecars spawned by this app run (used only as a
+/// last-resort `pkill -f` pattern during shutdown).
+fn sidecar_instance_tag() -> &'static str {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| format!("agx{}{}", std::process::id(), generate_random_hex_or_token(8)))
+}
+
+#[cfg(unix)]
+fn wait_for_exit(pid: u32, max_wait: Duration) {
+    // Give the PyInstaller bootloader time to forward SIGTERM, let the backend
+    // checkpoint SQLite, and remove its _MEI extraction directory. Returns as
+    // soon as the process is gone, so a fast exit costs nothing.
+    let deadline = std::time::Instant::now() + max_wait;
+    while std::time::Instant::now() < deadline {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !alive {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn sanitize_log_line(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.contains("TOKEN=") || trimmed.contains("--token") {
@@ -203,14 +229,17 @@ fn spawn_sidecar(app_handle: &tauri::AppHandle, state: &AppState) -> Result<(), 
         .shell()
         .sidecar("agentix-backend")
         .map_err(|e| format!("Sidecar lookup failed: {}", e))?
+        // The per-session token travels via the environment, never argv:
+        // argv is world-readable through `ps` on macOS/Linux.
         .args([
             "--port",
             "0",
-            "--token",
-            &session_token,
+            "--instance",
+            sidecar_instance_tag(),
             "--data-dir",
             &data_dir_str,
         ])
+        .env("AGENTIX_SESSION_TOKEN", &session_token)
         .env("JWT_SECRET_KEY", jwt_secret)
         .env("ENVIRONMENT", "production")
         .env("AGENTIX_DESKTOP_MODE", "true")
@@ -415,8 +444,10 @@ fn terminate_sidecar_tree(state: &AppState, pid: u32, token: &str) {
             let _ = std::process::Command::new("kill")
                 .args(["-TERM", &pid.to_string()])
                 .output();
+            wait_for_exit(pid, Duration::from_millis(3000));
+        } else {
+            std::thread::sleep(Duration::from_millis(250));
         }
-        std::thread::sleep(Duration::from_millis(250));
     }
 
     #[cfg(target_os = "windows")]
@@ -447,12 +478,11 @@ fn terminate_sidecar_tree(state: &AppState, pid: u32, token: &str) {
                 .args(["-KILL", &pid.to_string()])
                 .output();
         }
-        if !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric()) {
-            let pattern = format!("--token {}", token);
-            let _ = std::process::Command::new("pkill")
-                .args(["-KILL", "-f", &pattern])
-                .output();
-        }
+        let _ = token; // token is no longer on the command line
+        let pattern = format!("--instance {}", sidecar_instance_tag());
+        let _ = std::process::Command::new("pkill")
+            .args(["-KILL", "-f", &pattern])
+            .output();
     }
 }
 

@@ -49,6 +49,12 @@ ROLE_PERMISSIONS: dict[str, Set[str]] = {
 }
 
 
+# Identity v2 roles: owner inherits admin; plain "user" gets data-scientist level
+# access to their own resources (ownership is enforced per-route).
+ROLE_PERMISSIONS["owner"] = set(ROLE_PERMISSIONS[Role.ADMIN.value])
+ROLE_PERMISSIONS["user"] = set(ROLE_PERMISSIONS[Role.DATA_SCIENTIST.value])
+
+
 def get_user_permissions(role: str) -> List[str]:
     clean_role = (role or "viewer").lower()
     perms = ROLE_PERMISSIONS.get(clean_role, ROLE_PERMISSIONS[Role.VIEWER.value])

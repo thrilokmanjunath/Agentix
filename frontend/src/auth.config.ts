@@ -7,6 +7,33 @@ import { getServerBackendBase } from "@/lib/backendServer";
 
 export const googleConfigured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 
+/**
+ * Verify a backend-issued access token by asking the backend who it belongs to.
+ * Returns the backend's view of the user, or null if the token is not valid for
+ * that email. Prevents forging a session by posting an arbitrary verifiedToken.
+ */
+async function verifyBackendToken(token: string, email: string): Promise<{ role: string; full_name?: string } | null> {
+  const backendBase = getServerBackendBase();
+  if (!backendBase || !token) return null;
+  try {
+    const res = await fetch(`${backendBase}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const me = await res.json();
+    if (String(me?.email || '').toLowerCase() !== email) return null;
+    return { role: String(me?.role || 'user'), full_name: me?.full_name };
+  } catch {
+    return null;
+  }
+}
+
+function toWebRole(backendRole: string): 'ADMIN' | 'USER' {
+  const r = (backendRole || '').toLowerCase();
+  return r === 'admin' || r === 'owner' ? 'ADMIN' : 'USER';
+}
+
 async function fetchBackendTokenForUser(email: string, password: string): Promise<string | null> {
   const backendBase = getServerBackendBase();
   if (!backendBase) return null;
@@ -30,7 +57,7 @@ async function fetchBackendTokenForUser(email: string, password: string): Promis
     const regRes = await fetch(`${backendBase}/api/v1/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password: password.length >= 8 ? password : `${password}12345!` }),
+      body: JSON.stringify({ email, password }),
       cache: 'no-store',
     });
     if (regRes.ok) {
@@ -39,23 +66,16 @@ async function fetchBackendTokenForUser(email: string, password: string): Promis
     }
   } catch {}
 
-  // 3. For enterprise admin demo credentials, also try production backend admin secret
-  if (email === 'admin@agentix.com') {
-    try {
-      const adminRes = await fetch(`${backendBase}/api/v1/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ username: 'admin@agentix.com', password: 'admin123SuperSafe!' }),
-        cache: 'no-store',
-      });
-      if (adminRes.ok) {
-        const data = await adminRes.json();
-        if (data?.access_token) return String(data.access_token);
-      }
-    } catch {}
-  }
-
   return null;
+}
+
+function resolveAuthSecret(): string {
+  const configured = (process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || "").trim();
+  if (configured && configured !== "agentix-institutional-development-secret-2026") return configured;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET must be set to a private value in production.");
+  }
+  return "agentix-local-development-only-secret";
 }
 
 export const authConfig = {
@@ -83,47 +103,45 @@ export const authConfig = {
 
         // 1. Direct login via pre-verified backend token (e.g. from Google OAuth or 2FA challenge resolution)
         if (verifiedToken) {
+          const verified = await verifyBackendToken(verifiedToken, email);
+          if (!verified) return null;
+          const role = toWebRole(verified.role);
           try {
             let user = await prisma.user.findUnique({ where: { email } });
             if (!user) {
-              const displayName = passedName || email.split('@')[0];
-              user = await prisma.user.create({
-                data: {
-                  email,
-                  name: displayName,
-                  role: email === "admin@agentix.com" ? "ADMIN" : "USER",
-                },
-              });
+              const displayName = passedName || verified.full_name || email.split('@')[0];
+              user = await prisma.user.create({ data: { email, name: displayName, role } });
             }
             return {
               id: user.id,
               name: user.name || passedName || email.split('@')[0],
               email: user.email,
-              role: user.role,
+              role,
               image: user.image || undefined,
               backendAccessToken: verifiedToken,
             };
           } catch (e) {
             console.warn("[Auth] Database unavailable during verified token authorize:", e);
             return {
-              id: email === "admin@agentix.com" ? "default-admin-1" : `user-${email}`,
-              name: passedName || (email === "admin@agentix.com" ? "Enterprise Admin" : email.split('@')[0]),
-              email: email,
-              role: email === "admin@agentix.com" ? "ADMIN" : "USER",
+              id: `user-${email}`,
+              name: passedName || verified.full_name || email.split('@')[0],
+              email,
+              role,
               backendAccessToken: verifiedToken,
             };
           }
         }
 
         // Controlled demo authentication gated to dev, explicit DEMO flag, or institutional admin demo password
+        // Demo admin: development only AND only with an explicitly configured
+        // DEMO_ADMIN_PASSWORD. No password is ever hard-coded in the bundle.
         const isDev = process.env.NODE_ENV !== "production" || process.env.ENABLE_DEMO_LOGIN === "true";
-        const demoAdminPass = process.env.DEMO_ADMIN_PASSWORD || "admin123";
+        const demoAdminPass = process.env.DEMO_ADMIN_PASSWORD || "";
         const isDemoAdminMatch = (
-          email === "admin@agentix.com" &&
-          (password === "admin123" || password === "admin" || password === "admin123SuperSafe!" || password === demoAdminPass)
+          isDev && demoAdminPass.length >= 8 && email === "admin@agentix.com" && password === demoAdminPass
         );
 
-        if (isDev || isDemoAdminMatch) {
+        if (isDemoAdminMatch) {
           if (isDemoAdminMatch) {
             let backendToken: string | null = null;
             try {
@@ -204,7 +222,7 @@ export const authConfig = {
     signIn: "/login",
   },
   basePath: "/api/auth",
-  secret: (process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || "agentix-institutional-development-secret-2026").trim() || "agentix-institutional-development-secret-2026",
+  secret: resolveAuthSecret(),
   trustHost: true,
   callbacks: {
     async redirect({ url, baseUrl }) {

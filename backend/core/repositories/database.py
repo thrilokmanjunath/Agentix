@@ -278,6 +278,21 @@ def reap_stale_document_jobs():
         db.close()
 
 
+def _run_identity_migration():
+    try:
+        from core.auth.identity_migration import migrate_identity_engine
+        from core.paths import get_backups_dir
+
+        dev = os.getenv("ENVIRONMENT", "development") == "development" and os.getenv("AGENTIX_DESKTOP_MODE", "").lower() != "true"
+        migrate_identity_engine(
+            engine,
+            backup_dir=str(get_backups_dir()),
+            disable_demo_admin=not (dev or os.getenv("ENABLE_DEMO_LOGIN") == "true"),
+        )
+    except Exception as exc:  # never block startup on this; log loudly
+        logger.error("Identity migration failed (accounts untouched): %s", exc, exc_info=True)
+
+
 def init_db():
     """Automatic Migration (Creates tables if they do not exist)"""
     import core.models.models  # noqa: F401 - register all SQLAlchemy models on Base.metadata before create_all
@@ -287,5 +302,6 @@ def init_db():
         ensure_sqlite_fts()
         logger.info("Database schema initialized.")
         ensure_guest_user()
+        _run_identity_migration()
         reap_stale_workflow_runs()
         reap_stale_document_jobs()

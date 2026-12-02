@@ -11,20 +11,23 @@ let inFlightTokenPromise: Promise<string | null> | null = null;
  * Resolves the FastAPI backend origin for browser-side or Tauri WebView calls.
  */
 export function getClientBackendBase(): string {
+  if (isDesktopApp()) {
+    // Native app: ONLY the supervised sidecar. Never fall back to a configured
+    // or conventional dev URL - an unknown port must surface as "engine
+    // starting/offline", not silently route credentials to another process.
+    const desktopPort = typeof window !== 'undefined' ? sessionStorage.getItem('agentix_desktop_port') : null;
+    return desktopPort && parseInt(desktopPort, 10) > 0 ? `http://127.0.0.1:${desktopPort}` : '';
+  }
   const configured = (process.env.NEXT_PUBLIC_API_URL || '').trim();
   if (configured) {
     return configured.replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
   }
   if (typeof window !== 'undefined') {
-    const desktopPort = sessionStorage.getItem('agentix_desktop_port');
-    if (desktopPort && parseInt(desktopPort, 10) > 0) {
-      return `http://127.0.0.1:${desktopPort}`;
-    }
-    if (!isDesktopApp()) {
-      const host = window.location.hostname;
-      if (host === 'localhost' || host === '127.0.0.1') {
-        return 'http://127.0.0.1:8001';
-      }
+    // Web dev convenience only (never reached inside the native app).
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      const devPort = process.env.NEXT_PUBLIC_DEV_BACKEND_PORT || '8001';
+      return `http://127.0.0.1:${devPort}`;
     }
   }
   return '';

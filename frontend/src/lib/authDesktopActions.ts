@@ -57,35 +57,59 @@ async function desktopEndpoint(path: string): Promise<{ url: string; headers: Re
   return { url: `${base}${path}`, headers };
 }
 
-export async function quickDesktopLoginAction(redirectToParam?: string | null): Promise<LoginResult> {
-  const targetRedirect = redirectToParam || '/dashboard';
+/**
+ * Owner recovery (desktop only). Step 1 writes a one-time code into the local
+ * Agentix data folder; step 2 exchanges that code for a new owner password.
+ * Reading the file requires access to this machine's Agentix data directory.
+ */
+export async function requestOwnerRecoveryAction(): Promise<{ success: boolean; location?: string; error?: string }> {
   try {
-    const { url, headers } = await desktopEndpoint('/api/v1/auth/desktop/quick-login');
+    const { url, headers } = await desktopEndpoint('/api/v1/auth/desktop/recovery/request');
+    const res = await fetch(url, { method: 'POST', headers, cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { success: false, error: data?.detail || 'Recovery is unavailable.' };
+    return { success: true, location: data.location };
+  } catch (e: unknown) {
+    return { success: false, error: e instanceof Error ? e.message : 'Unable to reach local Agentix backend.' };
+  }
+}
+
+export async function completeOwnerRecoveryAction(
+  code: string,
+  newPassword: string
+): Promise<{ success: boolean; email?: string; error?: string }> {
+  try {
+    const { url, headers } = await desktopEndpoint('/api/v1/auth/desktop/recovery/complete');
     const res = await fetch(url, {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ code: code.trim(), new_password: newPassword }),
       cache: 'no-store',
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return { success: false, error: data?.detail || 'Unable to launch local desktop operator session.' };
-    }
-    if (data?.access_token && data?.user) {
-      setStoredDesktopSession(data.access_token, {
-        id: data.user.id,
-        email: data.user.email,
-        name: data.user.full_name || data.user.email?.split('@')[0] || 'Local Operator',
-        role: (data.user.role || 'admin').toUpperCase(),
-      });
-      return { success: true, redirectTo: targetRedirect };
-    }
-    return { success: false, error: 'Quick desktop login response missing session token.' };
+    if (!res.ok) return { success: false, error: data?.detail || 'Invalid or expired recovery code.' };
+    return { success: true, email: data.email };
   } catch (e: unknown) {
-    return {
-      success: false,
-      error: e instanceof Error ? e.message : 'Unable to reach local Agentix backend.',
-    };
+    return { success: false, error: e instanceof Error ? e.message : 'Unable to reach local Agentix backend.' };
+  }
+}
+
+export async function changePasswordAction(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { url, headers } = await desktopEndpoint('/api/v1/auth/change-password');
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { success: false, error: data?.detail || 'Password change failed.' };
+    return { success: true };
+  } catch (e: unknown) {
+    return { success: false, error: e instanceof Error ? e.message : 'Password change failed.' };
   }
 }
 
@@ -97,7 +121,7 @@ export async function loginWithCredentials(
 ): Promise<LoginResult> {
   void _extra;
   const email = emailInput?.trim().toLowerCase();
-  const password = passwordInput?.trim();
+  const password = passwordInput ?? '';
   if (!email || !password) {
     return { success: false, error: 'Please provide both email and password.' };
   }

@@ -1,3 +1,12 @@
+import os
+import tempfile
+
+# Isolate every test session from the developer's real data: a fresh temp data
+# dir and SQLite DB unless CI explicitly provides DATABASE_URL (Postgres job).
+_TEST_DATA_DIR = tempfile.mkdtemp(prefix="agentix-tests-")
+os.environ.setdefault("AGENTIX_DATA_DIR", _TEST_DATA_DIR)
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{os.path.join(_TEST_DATA_DIR, 'agentix-test.db')}")
+
 import pytest
 from core.api.main import app
 from core.auth import get_current_user

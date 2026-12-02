@@ -19,6 +19,9 @@ from core.auth import (
     get_current_user,
     SECRET_KEY,
     ALGORITHM,
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    MIN_PASSWORD_LENGTH,
+    oauth2_scheme,
 )
 from core.auth.crypto import encrypt_secret, decrypt_secret
 from core.auth.totp import (
@@ -134,13 +137,43 @@ def record_user_session(db: Session, user_id: str, request: Optional[Request] = 
         user_agent=ua[:255] if ua else None,
         device_type=device_type,
         last_active=_utc_now(),
-        expires_at=_utc_now() + timedelta(days=30),
+        expires_at=_utc_now() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
         revoked=False,
     )
     db.add(session)
     db.commit()
     db.refresh(session)
     return session
+
+def issue_session_token(db: Session, user: User, request: Optional[Request] = None) -> str:
+    """Create a ``user_sessions`` row and an access JWT bound to it (``sid``).
+
+    Revoking the row (logout, session revoke, password change, admin disable)
+    invalidates the token immediately instead of waiting for JWT expiry."""
+    session = record_user_session(db, user.id, request=request)
+    return create_access_token(
+        data={"sub": user.id, "email": user.email, "role": user.role},
+        session_id=session.id,
+    )
+
+
+def revoke_user_sessions(db: Session, user_id: str, keep_session_id: Optional[str] = None) -> int:
+    q = db.query(UserSession).filter(UserSession.user_id == user_id, UserSession.revoked == False)
+    if keep_session_id:
+        q = q.filter(UserSession.id != keep_session_id)
+    n = q.update({"revoked": True}, synchronize_session=False)
+    db.commit()
+    return n
+
+
+def current_session_id(token: Optional[str]) -> Optional[str]:
+    if not token:
+        return None
+    try:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]).get("sid")
+    except jwt.PyJWTError:
+        return None
+
 
 # ---------------------------------------------------------------------------
 # Native Email / Password Authentication
@@ -155,8 +188,8 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
             detail="Invalid email format. Please use an address with a domain (e.g. name@organization.com).",
         )
 
-    if len(user.password) < 8:
-        raise HTTPException(status_code=400, detail="Password must be at least 8 characters long")
+    if len(user.password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters long")
 
     db_user = db.query(User).filter(User.email == clean_email).first()
     if db_user:
@@ -182,8 +215,7 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
     except Exception:
         db.rollback()
     
-    access_token = create_access_token(data={"sub": db_user.id, "email": db_user.email, "role": db_user.role})
-    record_user_session(db, db_user.id)
+    access_token = issue_session_token(db, db_user)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -218,8 +250,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
             "token_type": "bearer",
         }
 
-    access_token = create_access_token(data={"sub": user.id, "email": user.email, "role": user.role})
-    record_user_session(db, user.id)
+    access_token = issue_session_token(db, user)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -232,12 +263,19 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     }
 
 @router.post("/refresh", response_model=Token)
-def refresh_token(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Renew an active authenticated session token before expiry."""
+def refresh_token(
+    current_user: User = Depends(get_current_user),
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    """Rotate the session: the presented token's session is revoked and a new one issued."""
     if not current_user.is_active:
         raise HTTPException(status_code=403, detail="Inactive user account")
-    access_token = create_access_token(data={"sub": current_user.id, "email": current_user.email, "role": current_user.role})
-    record_user_session(db, current_user.id)
+    old_sid = current_session_id(token)
+    access_token = issue_session_token(db, current_user)
+    if old_sid:
+        db.query(UserSession).filter(UserSession.id == old_sid).update({"revoked": True})
+        db.commit()
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -248,6 +286,29 @@ def refresh_token(current_user: User = Depends(get_current_user), db: Session = 
             "full_name": current_user.full_name,
         },
     }
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@router.post("/change-password")
+def change_password(
+    req: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    """Change own password (requires the current one). Other sessions are revoked."""
+    if not verify_password(req.current_password, current_user.hashed_password):
+        raise HTTPException(status_code=401, detail="Current password is incorrect")
+    if len(req.new_password or "") < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters long")
+    user = db.query(User).filter(User.id == current_user.id).first()
+    user.hashed_password = get_password_hash(req.new_password)
+    db.commit()
+    revoked = revoke_user_sessions(db, user.id, keep_session_id=current_session_id(token))
+    return {"success": True, "revoked_sessions": revoked}
 
 @router.post("/logout")
 def logout_session(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -288,7 +349,7 @@ def google_verify(req: GoogleVerifyRequest, db: Session = Depends(get_db)):
 
     user, _ = resolve_or_create_google_user(db, claims)
     if not user.is_active:
-        raise HTTPException(status_code=400, detail="Inactive user account")
+        raise HTTPException(status_code=403, detail="Inactive user account")
 
     if user.two_factor_enabled:
         ticket = create_2fa_ticket(user.id, user.email)
@@ -300,8 +361,7 @@ def google_verify(req: GoogleVerifyRequest, db: Session = Depends(get_db)):
             "token_type": "bearer",
         }
 
-    access_token = create_access_token(data={"sub": user.id, "email": user.email, "role": user.role})
-    record_user_session(db, user.id)
+    access_token = issue_session_token(db, user)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -417,8 +477,7 @@ def challenge_2fa(req: TwoFactorChallengeRequest, db: Session = Depends(get_db))
     if not is_valid:
         raise HTTPException(status_code=401, detail="Invalid two-factor authentication code")
 
-    access_token = create_access_token(data={"sub": user.id, "email": user.email, "role": user.role})
-    record_user_session(db, user.id)
+    access_token = issue_session_token(db, user)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -451,8 +510,7 @@ def backup_2fa(req: TwoFactorBackupRequest, db: Session = Depends(get_db)):
     recovery_code.used_at = _utc_now()
     db.commit()
 
-    access_token = create_access_token(data={"sub": user.id, "email": user.email, "role": user.role})
-    record_user_session(db, user.id)
+    access_token = issue_session_token(db, user)
     return {
         "access_token": access_token,
         "token_type": "bearer",

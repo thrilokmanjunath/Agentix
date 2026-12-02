@@ -60,6 +60,11 @@ def test_credential_store_vault_and_plaintext_migration(monkeypatch):
 def test_desktop_onboarding_profile_settings_and_diagnostics(monkeypatch):
     with tempfile.TemporaryDirectory() as tmpdir:
         monkeypatch.setenv("AGENTIX_DATA_DIR", tmpdir)
+        # Identity v2: onboarding is first-run-only and desktop-only. Simulate a
+        # fresh install for this flow and supply the now-required password.
+        monkeypatch.setenv("AGENTIX_DESKTOP_MODE", "true")
+        import core.api.v1.routes_desktop as _rd
+        monkeypatch.setattr(_rd, "_count_real_users", lambda db: 0)
         email = "desktop-onboard-test@agentix.local"
         db = SessionLocal()
         try:
@@ -79,6 +84,7 @@ def test_desktop_onboarding_profile_settings_and_diagnostics(monkeypatch):
                 json={
                     "full_name": "Ada Lovelace",
                     "email": email,
+                    "password": "Ada-Lovelace-1843",
                     "use_local_operator": True,
                     "ai_provider": "ollama",
                     "inference_mode": "local",
@@ -139,6 +145,9 @@ def test_desktop_onboarding_profile_settings_and_diagnostics(monkeypatch):
             res_ref = client.post("/api/v1/auth/refresh", headers=headers)
             assert res_ref.status_code == 200
             assert "access_token" in res_ref.json()
+            # Refresh rotates the session: the old token is revoked immediately.
+            assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+            headers = {"Authorization": f"Bearer {res_ref.json()['access_token']}"}
 
             res_out = client.post("/api/v1/auth/logout", headers=headers)
             assert res_out.status_code == 200
@@ -154,10 +163,10 @@ def test_desktop_onboarding_profile_settings_and_diagnostics(monkeypatch):
 
 
 def test_desktop_quick_login_guard_and_google_config(monkeypatch):
-    # Outside desktop mode, quick-login must be blocked with 403
+    # Outside desktop mode, quick-login must never succeed
     monkeypatch.setenv("AGENTIX_DESKTOP_MODE", "false")
     res_blocked = client.post("/api/v1/auth/desktop/quick-login")
-    assert res_blocked.status_code == 403
+    assert res_blocked.status_code in (403, 410)
 
     # Google OAuth config returns runtime availability cleanly without crashing
     res_g = client.get("/api/v1/auth/google/config")
@@ -166,29 +175,13 @@ def test_desktop_quick_login_guard_and_google_config(monkeypatch):
     assert "configured" in g_data
     assert "desktop_mode" in g_data
 
-    # Inside desktop mode, quick-login provisions or returns an active admin operator
-    db = SessionLocal()
-    pre_existing_operator = db.query(User).filter(User.email == "operator@agentix.local").first() is not None
-    db.close()
-    try:
-        monkeypatch.setenv("AGENTIX_DESKTOP_MODE", "true")
-        res_ok = client.post("/api/v1/auth/desktop/quick-login")
-        assert res_ok.status_code == 200, res_ok.text
-        payload = res_ok.json()
-        assert "access_token" in payload
-        assert payload["user"]["onboarding_completed"] is True
-        assert payload["user"]["role"] == "admin"
-    finally:
-        if not pre_existing_operator:
-            db = SessionLocal()
-            op = db.query(User).filter(User.email == "operator@agentix.local").first()
-            if op:
-                db.query(UserSettings).filter(UserSettings.user_id == op.id).delete()
-                db.query(Workspace).filter(Workspace.owner_id == op.id).delete()
-                db.delete(op)
-                db.commit()
-            db.close()
-
+    # Identity v2: password-less quick-login was removed (it minted an admin
+    # token without any credential). Desktop mode must now refuse it with 410
+    # and never return a token.
+    monkeypatch.setenv("AGENTIX_DESKTOP_MODE", "true")
+    res_gone = client.post("/api/v1/auth/desktop/quick-login")
+    assert res_gone.status_code == 410
+    assert "access_token" not in res_gone.text
 
 def test_custom_openai_normalization_and_desktop_headers(monkeypatch):
     from core.security.credentials import normalize_secret_provider

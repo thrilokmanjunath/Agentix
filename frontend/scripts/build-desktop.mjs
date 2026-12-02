@@ -25,6 +25,10 @@ function copyDirFiltered(src, dest) {
       name === 'out' ||
       name === '.desktop-stage' ||
       name === '.git' ||
+      // Never let developer/web env files leak into the native bundle: Next
+      // inlines NEXT_PUBLIC_* at build time, and a baked-in dev API URL made the
+      // shipped app talk to a stray :8001 dev backend instead of its sidecar.
+      name.startsWith('.env') ||
       name.endsWith('.dmg') ||
       name.endsWith('.msi') ||
       name.endsWith('.exe') ||
@@ -104,12 +108,28 @@ try {
       ...process.env,
       AGENTIX_DESKTOP_BUILD: '1',
       NODE_ENV: 'production',
+      NEXT_PUBLIC_API_URL: '',
+      BACKEND_URL: '',
     },
   });
 
   const exportOut = path.join(stageDir, 'out');
   if (!fs.existsSync(path.join(exportOut, 'index.html'))) {
     throw new Error('Static export succeeded without producing out/index.html');
+  }
+
+  // Release guard: the desktop bundle must only ever talk to its own sidecar.
+  const offenders = [];
+  const scan = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) scan(p);
+      else if (/\.(js|html)$/.test(e.name) && fs.readFileSync(p, 'utf8').includes('127.0.0.1:8001')) offenders.push(p);
+    }
+  };
+  scan(exportOut);
+  if (offenders.length) {
+    throw new Error(`Desktop bundle contains a hard-coded dev backend URL (127.0.0.1:8001):\n${offenders.join('\n')}`);
   }
 
   console.log(`=== [AGENTIX] Syncing Desktop Bundle -> ${desktopDist} ===`);

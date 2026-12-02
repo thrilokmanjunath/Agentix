@@ -4,12 +4,11 @@ import React, { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { loginWithCredentials } from '@/app/actions/auth';
-import { quickDesktopLoginAction } from '@/lib/authDesktopActions';
+import { completeOwnerRecoveryAction, requestOwnerRecoveryAction } from '@/lib/authDesktopActions';
 import {
   ArrowRight,
   AlertCircle,
   Shield,
-  Lock,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -36,8 +35,8 @@ function LoginFormContent() {
 
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState(DEMO_MODE ? 'admin@agentix.com' : '');
-  const [password, setPassword] = useState(DEMO_MODE ? 'admin123' : '');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
@@ -56,24 +55,40 @@ function LoginFormContent() {
     setIsDesktop(isDesktopApp());
   }, []);
 
-  const handleQuickDesktopLogin = async () => {
+  const [recovery, setRecovery] = useState<{ location: string; code: string; password: string } | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+
+  const handleStartRecovery = async () => {
     if (isLoading) return;
     setIsLoading(true);
     setErrorMessage(null);
-    try {
-      const redirectTo = searchParams.get('redirect') || '/dashboard';
-      const res = await quickDesktopLoginAction(redirectTo);
-      if (!res.success) {
-        setErrorMessage(res.error || 'Could not start local desktop session.');
-        setIsLoading(false);
-        return;
-      }
-      await updateSession().catch(() => {});
-      window.location.assign(res.redirectTo || redirectTo);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to reach local Agentix backend.');
-      setIsLoading(false);
+    const res = await requestOwnerRecoveryAction();
+    setIsLoading(false);
+    if (!res.success) {
+      setErrorMessage(res.error || 'Recovery is unavailable.');
+      return;
     }
+    setRecovery({ location: res.location || '', code: '', password: '' });
+  };
+
+  const handleCompleteRecovery = async () => {
+    if (!recovery || isLoading) return;
+    if (recovery.password.length < 8) {
+      setErrorMessage('New password must be at least 8 characters.');
+      return;
+    }
+    setIsLoading(true);
+    setErrorMessage(null);
+    const res = await completeOwnerRecoveryAction(recovery.code, recovery.password);
+    setIsLoading(false);
+    if (!res.success) {
+      setErrorMessage(res.error || 'Invalid or expired recovery code.');
+      return;
+    }
+    setRecovery(null);
+    if (res.email) setEmail(res.email);
+    setPassword('');
+    setRecoveryNotice('Owner password reset. Sign in with your new password.');
   };
 
   const handleModeSwitch = (nextMode: 'login' | 'register') => {
@@ -290,18 +305,65 @@ function LoginFormContent() {
                   </div>
                 )}
 
-                {/* Desktop Local Operator One-Click Sign-In */}
-                {isDesktop && (
+                {recoveryNotice && (
+                  <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+                    <CheckCircle2 size={15} className="shrink-0" />
+                    <span>{recoveryNotice}</span>
+                  </div>
+                )}
+
+                {/* Desktop owner recovery (replaces password-less operator sign-in) */}
+                {isDesktop && mode === 'login' && !recovery && (
                   <button
                     type="button"
-                    onClick={handleQuickDesktopLogin}
+                    onClick={handleStartRecovery}
                     disabled={isLoading}
-                    className="w-full py-2.5 px-4 rounded-xl border border-[var(--accent-primary)]/40 bg-[var(--accent-soft-alpha)] hover:bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] text-xs font-semibold flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                    className="w-full py-2 px-4 rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-xs font-medium flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
                   >
-                    <Laptop size={15} />
-                    <span>Continue as Local Desktop Operator</span>
-                    <ArrowRight size={13} />
+                    <Laptop size={14} />
+                    <span>Forgot the owner password? Recover on this Mac</span>
                   </button>
+                )}
+                {isDesktop && recovery && (
+                  <div className="rounded-xl border border-[var(--border-subtle)] p-3.5 flex flex-col gap-2.5 text-xs">
+                    <p className="text-[var(--text-secondary)]">
+                      A one-time code (valid 15 minutes) was written to:
+                      <span className="block font-mono break-all text-[var(--text-primary)] mt-1">{recovery.location}</span>
+                      Open that file and paste the code below.
+                    </p>
+                    <input
+                      type="text"
+                      value={recovery.code}
+                      onChange={(e) => setRecovery({ ...recovery, code: e.target.value })}
+                      placeholder="Recovery code"
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] font-mono"
+                    />
+                    <input
+                      type="password"
+                      value={recovery.password}
+                      onChange={(e) => setRecovery({ ...recovery, password: e.target.value })}
+                      placeholder="New owner password (min. 8 characters)"
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)]"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCompleteRecovery}
+                        disabled={isLoading || !recovery.code.trim()}
+                        className="flex-1 py-2 rounded-xl bg-[var(--accent-primary)] text-white font-semibold disabled:opacity-60 cursor-pointer"
+                      >
+                        Reset owner password
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRecovery(null)}
+                        className="py-2 px-3 rounded-xl border border-[var(--border-subtle)] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {/* Google Sign-In Button */}
@@ -404,15 +466,6 @@ function LoginFormContent() {
                     </div>
                   </div>
 
-                  {DEMO_MODE && mode === 'login' && (
-                    <div className="text-[11px] text-[var(--text-secondary)] bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl p-3 flex items-center gap-2">
-                      <Lock size={13} className="text-[var(--accent-primary)] shrink-0" />
-                      <span>
-                        Default development account: <strong className="text-[var(--text-primary)]">admin@agentix.com</strong> /{' '}
-                        <strong className="text-[var(--text-primary)]">admin123</strong>
-                      </span>
-                    </div>
-                  )}
 
                   <button
                     className="w-full mt-1 py-3 px-4 teal-button-primary rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"

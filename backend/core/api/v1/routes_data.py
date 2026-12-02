@@ -8,7 +8,7 @@ from typing import Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, File, UploadFile, HTTPException, Form, BackgroundTasks, Depends
 from core.context import current_user_id
-from core.auth import get_current_user
+from core.auth import get_current_user, is_admin_role
 from core.models.models import User
 from core.paths import get_temp_uploads_dir, is_safe_subpath
 from pathlib import Path
@@ -239,7 +239,7 @@ def list_datasets_endpoint(current_user: User = Depends(get_current_user)):
     db = SessionLocal()
     try:
         q = db.query(Dataset)
-        if (current_user.role or "").lower() != "admin":
+        if not is_admin_role(current_user.role):
             q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
         rows = q.order_by(Dataset.created_at.desc()).limit(100).all()
         return {
@@ -272,7 +272,7 @@ def preview_dataset_endpoint(dataset_name: str, limit: int = 20, current_user: U
     db = SessionLocal()
     try:
         q = db.query(Dataset).filter_by(name=dataset_name)
-        if (current_user.role or "").lower() != "admin":
+        if not is_admin_role(current_user.role):
             q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
         ds = q.order_by(Dataset.created_at.desc()).first()
         if not ds:
@@ -340,7 +340,7 @@ def update_dataset_target_endpoint(
     db = SessionLocal()
     try:
         q = db.query(Dataset).filter_by(name=dataset_name)
-        if (current_user.role or "").lower() != "admin":
+        if not is_admin_role(current_user.role):
             q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
         ds = q.order_by(Dataset.created_at.desc()).first()
         if not ds:
@@ -361,7 +361,7 @@ def delete_dataset_endpoint(dataset_name: str, current_user: User = Depends(get_
     db = SessionLocal()
     try:
         q = db.query(Dataset).filter_by(name=dataset_name)
-        if (current_user.role or "").lower() != "admin":
+        if not is_admin_role(current_user.role):
             q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
         ds = q.order_by(Dataset.created_at.desc()).first()
         if not ds:

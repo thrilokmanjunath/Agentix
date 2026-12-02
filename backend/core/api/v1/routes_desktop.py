@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import threading
 import time
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -14,8 +16,16 @@ from pydantic import BaseModel
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from core.auth import create_access_token, get_current_admin, get_current_user, get_password_hash
-from core.api.v1.routes_auth import EMAIL_REGEX, record_user_session
+from core.auth import (
+    MIN_PASSWORD_LENGTH,
+    PLACEHOLDER_USER_IDS,
+    get_current_admin,
+    get_current_user,
+    get_password_hash,
+    is_admin_role,
+    is_desktop_mode,
+)
+from core.api.v1.routes_auth import EMAIL_REGEX, issue_session_token, revoke_user_sessions
 from core.hardware.detector import HardwareDetector
 from core.hardware.models import ModelRegistry
 from core.models.models import (
@@ -106,29 +116,43 @@ class WorkspaceCreateRequest(BaseModel):
     name: str
 
 
+_BOOTSTRAP_LOCK = threading.Lock()
+
+
+def _real_users_query(db: Session):
+    return db.query(User).filter(~User.id.in_(PLACEHOLDER_USER_IDS), User.role != "guest")
+
+
+def _count_real_users(db: Session) -> int:
+    return _real_users_query(db).count()
+
+
+def _find_owner(db: Session):
+    return (
+        db.query(User)
+        .filter(User.role == "owner", User.is_active == True)
+        .order_by(User.created_at.asc())
+        .first()
+    )
+
+
+def _recovery_code_path() -> Path:
+    from core.paths import get_config_dir
+
+    return Path(get_config_dir()) / "owner-recovery.txt"
+
+
 @router.get("/auth/desktop/status")
 def desktop_auth_status(db: Session = Depends(get_db)):
     """Report desktop onboarding & local identity initialization status (zero secrets)."""
-    total_users = (
-        db.query(User)
-        .filter(~User.id.in_(["guest_user"]))
-        .count()
-    )
-    real_non_default = (
-        db.query(User)
-        .filter(~User.id.in_(["guest_user", "default-user"]))
-        .count()
-    )
-    onboarded_user = (
-        db.query(User)
-        .filter(User.onboarding_completed == True)
-        .first()
-    )
+    real_users = _count_real_users(db)
     return {
-        "desktop_mode": os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true",
-        "user_count": total_users,
-        "has_registered_operator": real_non_default > 0,
-        "onboarding_completed": bool(onboarded_user is not None),
+        "desktop_mode": is_desktop_mode(),
+        "user_count": real_users,
+        "has_registered_operator": real_users > 0,
+        "has_owner": _find_owner(db) is not None,
+        "requires_first_run_setup": real_users == 0,
+        "onboarding_completed": real_users > 0,
         "db_integrity": check_db_integrity(),
     }
 
@@ -139,34 +163,37 @@ def complete_desktop_onboarding(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    """Initialize first-launch local operator identity, workspace, AI defaults, and signed JWT."""
-    clean_name = (req.full_name or "Local Operator").strip()[:120]
-    clean_email = (req.email or "operator@agentix.local").strip().lower()
-    if not EMAIL_REGEX.match(clean_email):
-        raise HTTPException(status_code=400, detail="Please enter a valid email identifier.")
+    """First-run setup ONLY: creates the local owner account.
 
-    existing = db.query(User).filter(User.email == clean_email).first()
-    if existing:
-        user = existing
-        user.full_name = clean_name or user.full_name
-        user.onboarding_completed = True
-        if req.password and len(req.password) >= 8:
-            user.hashed_password = get_password_hash(req.password)
-    else:
-        raw_pw = req.password.strip() if req.password and len(req.password.strip()) >= 8 else secrets.token_urlsafe(24)
-        # First desktop owner receives admin capability for local diagnostics & console management
+    Once any real account exists this returns 409 and never touches existing
+    accounts (previously it could overwrite any user's password without auth).
+    """
+    if not is_desktop_mode():
+        raise HTTPException(status_code=403, detail="First-run setup is only available in the desktop app.")
+    clean_name = (req.full_name or "Local Operator").strip()[:120]
+    clean_email = (req.email or "").strip().lower()
+    if not EMAIL_REGEX.match(clean_email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    if not req.password or len(req.password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Choose a password of at least {MIN_PASSWORD_LENGTH} characters.")
+
+    with _BOOTSTRAP_LOCK:
+        if _count_real_users(db) > 0:
+            raise HTTPException(
+                status_code=409,
+                detail="Agentix is already set up. Sign in with your email and password.",
+            )
         user = User(
             email=clean_email,
             full_name=clean_name,
-            hashed_password=get_password_hash(raw_pw),
-            role="admin" if req.use_local_operator else "user",
+            hashed_password=get_password_hash(req.password),
+            role="owner",
             is_active=True,
             onboarding_completed=True,
         )
         db.add(user)
-
-    db.commit()
-    db.refresh(user)
+        db.commit()
+        db.refresh(user)
 
     # Ensure primary workspace exists
     ws = db.query(Workspace).filter(Workspace.owner_id == user.id).first()
@@ -206,7 +233,6 @@ def complete_desktop_onboarding(
         us.theme = req.theme or us.theme or "alabaster"
     db.commit()
 
-    record_user_session(db, user.id, request=request)
     log_activity(db, user.id, f"Completed desktop onboarding as {clean_name}", category="onboarding")
     add_notification(
         db,
@@ -216,7 +242,7 @@ def complete_desktop_onboarding(
         severity="success",
     )
 
-    access_token = create_access_token(data={"sub": user.id, "email": user.email, "role": user.role})
+    access_token = issue_session_token(db, user, request=request)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -228,57 +254,82 @@ def complete_desktop_onboarding(
             "onboarding_completed": True,
         },
     }
+
 
 
 @router.post("/auth/desktop/quick-login")
-def desktop_quick_login(request: Request, db: Session = Depends(get_db)):
-    """Seamless local-operator sign-in strictly for native desktop mode protected by X-Agentix-Token."""
-    if os.getenv("AGENTIX_DESKTOP_MODE", "").lower() != "true":
-        raise HTTPException(status_code=403, detail="Desktop quick login is disabled outside desktop runtime.")
+def desktop_quick_login():
+    """Removed: issued an admin token without any credential.
 
-    user = (
-        db.query(User)
-        .filter(~User.id.in_(["guest_user", "default-user"]), User.is_active == True)
-        .order_by((User.role == "admin").desc(), User.created_at.asc())
-        .first()
+    Kept as an explicit 410 so older frontends show a clear message instead of
+    silently signing in."""
+    raise HTTPException(
+        status_code=410,
+        detail="Password-less sign-in has been removed. Sign in with your email and password.",
     )
-    if not user:
-        user = User(
-            email="operator@agentix.local",
-            full_name="Local Operator",
-            hashed_password=get_password_hash(secrets.token_urlsafe(24)),
-            role="admin",
-            is_active=True,
-            onboarding_completed=True,
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-    elif not user.onboarding_completed or not db.query(User).filter(User.role == "admin", User.is_active == True).first():
-        user.onboarding_completed = True
-        if not db.query(User).filter(User.role == "admin", User.is_active == True).first():
-            user.role = "admin"
-        db.commit()
-        db.refresh(user)
 
-    ws = db.query(Workspace).filter(Workspace.owner_id == user.id).first()
-    if not ws:
-        db.add(Workspace(name="Institutional Workspace", owner_id=user.id))
-        db.commit()
 
-    record_user_session(db, user.id, request=request)
-    access_token = create_access_token(data={"sub": user.id, "email": user.email, "role": user.role})
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "role": user.role,
-            "full_name": user.full_name,
-            "onboarding_completed": True,
-        },
-    }
+class RecoveryCompleteRequest(BaseModel):
+    code: str
+    new_password: str
+
+
+@router.post("/auth/desktop/recovery/request")
+def request_owner_recovery(db: Session = Depends(get_db)):
+    """Write a one-time recovery code into the local data directory (0600).
+
+    Possession of that file proves control of the machine's Agentix data
+    directory - the same trust level as owning the database file - so it can
+    reset the owner password without any default or shipped credential."""
+    if not is_desktop_mode():
+        raise HTTPException(status_code=403, detail="Owner recovery is only available in the desktop app.")
+    owner = _find_owner(db)
+    if owner is None:
+        raise HTTPException(status_code=404, detail="No owner account exists yet; complete first-run setup.")
+    code = secrets.token_urlsafe(18)
+    path = _recovery_code_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    expires = int(time.time()) + 15 * 60
+    path.write_text(
+        "Agentix owner recovery code (valid 15 minutes, single use).\n"
+        f"expires={expires}\n{code}\n",
+        encoding="utf-8",
+    )
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return {"status": "ok", "location": str(path), "expires_in_seconds": 900}
+
+
+@router.post("/auth/desktop/recovery/complete")
+def complete_owner_recovery(req: RecoveryCompleteRequest, db: Session = Depends(get_db)):
+    if not is_desktop_mode():
+        raise HTTPException(status_code=403, detail="Owner recovery is only available in the desktop app.")
+    path = _recovery_code_path()
+    invalid = HTTPException(status_code=401, detail="Invalid or expired recovery code.")
+    if not path.exists():
+        raise invalid
+    lines = [l.strip() for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    expires = next((int(l.split("=", 1)[1]) for l in lines if l.startswith("expires=")), 0)
+    expected = lines[-1] if lines else ""
+    if time.time() > expires or not expected or not secrets.compare_digest(expected, (req.code or "").strip()):
+        raise invalid
+    if len(req.new_password or "") < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters long")
+    owner = _find_owner(db)
+    if owner is None:
+        raise invalid
+    owner.hashed_password = get_password_hash(req.new_password)
+    owner.is_active = True
+    db.commit()
+    revoke_user_sessions(db, owner.id)
+    try:
+        path.unlink()
+    except OSError:
+        path.write_text("used\n", encoding="utf-8")
+    log_activity(db, owner.id, "Owner password reset via local recovery code", category="security")
+    return {"status": "ok", "email": owner.email}
 
 
 @router.get("/platform/users/profile")
@@ -459,7 +510,7 @@ def create_workspace(
 @router.get("/platform/desktop/dashboard")
 def desktop_dashboard_overview(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Real SQLite-backed overview data for desktop mode (zero fabricated placeholders)."""
-    is_admin = (current_user.role or "").lower() == "admin"
+    is_admin = is_admin_role(current_user.role)
     ds_q = db.query(Dataset)
     doc_q = db.query(DocumentRecord)
     rep_q = db.query(DocumentReport)
@@ -641,7 +692,7 @@ def admin_platform_overview(admin: User = Depends(get_current_admin), db: Sessio
 
 
 @router.get("/system/diagnostics")
-def system_diagnostics(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def system_diagnostics(current_user: User = Depends(get_current_admin), db: Session = Depends(get_db)):
     """Real operational diagnostics for Desktop Application Console & Settings DB views."""
     hardware = HardwareDetector.scan()
     registry = ModelRegistry.get_registry()

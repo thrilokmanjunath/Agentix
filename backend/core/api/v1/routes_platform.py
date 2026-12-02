@@ -40,7 +40,7 @@ from core.services.model_router import model_router
 from core.evaluations.evaluator import ai_evaluator
 from core.telemetry import GenAISpanContext
 from core.mcp.registry import mcp_registry, ToolRiskTier
-from core.auth import set_user_context, get_current_user
+from core.auth import set_user_context, get_current_user, get_current_admin, is_admin_role
 from core.auth.rbac import Permission, get_user_permissions
 from core.paths import get_data_root, get_temp_uploads_dir
 
@@ -957,7 +957,7 @@ async def knowledge_graph_endpoint(
     """Build real cross-entity Knowledge Graph from SQLite Datasets, Documents, AutoML Runs, Models, and Chats."""
     db = SessionLocal()
     try:
-        is_admin = (current_user.role or "").lower() == "admin"
+        is_admin = is_admin_role(current_user.role)
         ds_q = db.query(Dataset)
         doc_q = db.query(DocumentRecord)
         conv_q = db.query(Conversation)
@@ -1120,7 +1120,7 @@ async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_
             conv = None
             if conv_id:
                 conv = db_chat.query(Conversation).filter_by(id=conv_id).first()
-                if conv and current_user.role != "admin" and conv.owner_id != user_id:
+                if conv and not is_admin_role(current_user.role) and conv.owner_id != user_id:
                     conv = None
             if not conv:
                 title = query[:36] + ("..." if len(query) > 36 else "")
@@ -1236,7 +1236,7 @@ async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_
         conv = None
         if conv_id:
             conv = db_chat.query(Conversation).filter_by(id=conv_id).first()
-            if conv and current_user.role != "admin" and conv.owner_id != user_id:
+            if conv and not is_admin_role(current_user.role) and conv.owner_id != user_id:
                 conv = None
         if not conv:
             title = query[:36] + ("..." if len(query) > 36 else "")
@@ -1300,7 +1300,7 @@ def _prepare_chat_context_and_attachments(
         atts = db.query(ChatAttachment).filter(ChatAttachment.id.in_(clean_att_ids)).all()
         supports_vision = bool(provider and model and model_supports_vision(provider, model))
         for att in atts:
-            if current_user.role != "admin" and att.owner_id != current_user.id:
+            if not is_admin_role(current_user.role) and att.owner_id != current_user.id:
                 continue
             attachments_meta.append(serialize_attachment(att))
             if supports_vision:
@@ -1326,7 +1326,7 @@ def _prepare_chat_context_and_attachments(
         docs_map = {
             d.id: d
             for d in db.query(DocumentRecord).filter(DocumentRecord.id.in_(clean_doc_ids)).all()
-            if current_user.role == "admin" or d.owner_id == current_user.id
+            if is_admin_role(current_user.role) or d.owner_id == current_user.id
         }
         from core.documents.pipeline import _is_sqlite_session
 
@@ -1459,7 +1459,7 @@ async def chat_stream_endpoint(
         )
         if conv_id:
             conv = db_ctx.query(Conversation).filter_by(id=conv_id).first()
-            if conv and (current_user.role == "admin" or conv.owner_id == current_user.id):
+            if conv and (is_admin_role(current_user.role) or conv.owner_id == current_user.id):
                 if req.regenerate_message_id:
                     target_msg = db_ctx.query(ChatMessage).filter_by(id=req.regenerate_message_id, conversation_id=conv_id).first()
                     if target_msg and target_msg.role in ("agent", "assistant"):
@@ -1559,7 +1559,7 @@ async def chat_stream_endpoint(
             conv = None
             if saved_conv_id:
                 conv = db_save.query(Conversation).filter_by(id=saved_conv_id).first()
-                if conv and current_user.role != "admin" and conv.owner_id != current_user.id:
+                if conv and not is_admin_role(current_user.role) and conv.owner_id != current_user.id:
                     conv = None
             if not conv:
                 title = sanitized_query[:36] + ("..." if len(sanitized_query) > 36 else "")
@@ -1644,7 +1644,7 @@ async def get_chat_image_attachment_raw(
         att = db.query(ChatAttachment).filter_by(id=att_id).first()
         if not att:
             raise HTTPException(status_code=404, detail="Attachment not found")
-        if current_user.role != "admin" and att.owner_id != current_user.id:
+        if not is_admin_role(current_user.role) and att.owner_id != current_user.id:
             raise HTTPException(status_code=403, detail="Forbidden")
         path = resolve_attachment_path(att)
         if not path.exists():
@@ -1670,7 +1670,7 @@ async def set_message_feedback(
         conv = db.query(Conversation).filter_by(id=conversation_id).first()
         if not conv:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        if current_user.role != "admin" and conv.owner_id != current_user.id:
+        if not is_admin_role(current_user.role) and conv.owner_id != current_user.id:
             raise HTTPException(status_code=403, detail="Forbidden")
         msg = db.query(ChatMessage).filter_by(id=message_id, conversation_id=conversation_id).first()
         if not msg:
@@ -1751,7 +1751,7 @@ def get_conversation(conversation_id: str, current_user: User = Depends(set_user
         conv = db.query(Conversation).filter_by(id=conversation_id).first()
         if not conv:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        if conv.owner_id != user_id and current_user.role != "admin":
+        if conv.owner_id != user_id and not is_admin_role(current_user.role):
             raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to access this conversation.")
         
         messages = [
@@ -1794,7 +1794,7 @@ def rename_conversation(conversation_id: str, req: ConversationRenameRequest, cu
         conv = db.query(Conversation).filter_by(id=conversation_id).first()
         if not conv:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        if conv.owner_id != user_id and current_user.role != "admin":
+        if conv.owner_id != user_id and not is_admin_role(current_user.role):
             raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to modify this conversation.")
         
         new_title = req.title.strip()
@@ -1824,7 +1824,7 @@ def delete_conversation(conversation_id: str, current_user: User = Depends(set_u
         conv = db.query(Conversation).filter_by(id=conversation_id).first()
         if not conv:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        if conv.owner_id != user_id and current_user.role != "admin":
+        if conv.owner_id != user_id and not is_admin_role(current_user.role):
             raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to delete this conversation.")
         
         # Deletion cascades to ChatMessage records via relationship cascade="all, delete-orphan"
@@ -2029,11 +2029,21 @@ async def ai_discover_models_endpoint(req: AIModelDiscoveryRequest):
     )
 
 
+_USER_SETTABLE_AI_FIELDS = {"ai_provider", "active_model", "ollama_model", "lm_studio_model", "gemini_model",
+                            "openai_model", "anthropic_model", "openai_compatible_model"}
+
+
 @router.post("/ai/config", response_model=BaseResponse)
-async def ai_config_update_endpoint(req: AIConfigUpdateRequest):
-    """Update active provider, selected model, inference policy, and OS Keychain keys."""
+def ai_config_update_endpoint(req: AIConfigUpdateRequest, current_user: User = Depends(get_current_user)):
+    """Update active provider, selected model, inference policy, and OS Keychain keys.
+
+    Any user may pick the active model. Privacy policy (inference mode, cloud
+    fallback), endpoints and API keys are institution-wide and admin-only.
+    Runs in the threadpool (``def``): registry discovery makes blocking HTTP calls."""
     from core.services.llm_service import save_runtime_ai_config
     payload = req.model_dump(exclude_none=True)
+    if not is_admin_role(current_user.role) and set(payload) - _USER_SETTABLE_AI_FIELDS:
+        raise HTTPException(status_code=403, detail="Only administrators can change AI privacy policy, endpoints or keys.")
     try:
         masked = save_runtime_ai_config(payload)
     except LLMUnavailableError as exc:
@@ -2054,7 +2064,7 @@ class OllamaPullRequest(BaseModel):
 
 
 @router.get("/ai/keys", response_model=BaseResponse)
-async def ai_keys_status_endpoint(current_user: User = Depends(get_current_user)):
+def ai_keys_status_endpoint(current_user: User = Depends(get_current_user)):
     """Return masked OS Keychain credential status for cloud AI providers."""
     from core.services.llm_service import get_provider_key_status
     from core.security.credentials import credential_store
@@ -2069,10 +2079,10 @@ async def ai_keys_status_endpoint(current_user: User = Depends(get_current_user)
 
 
 @router.post("/ai/keys/{provider}", response_model=BaseResponse)
-async def ai_keys_save_endpoint(
+def ai_keys_save_endpoint(
     provider: str,
     req: AIKeySaveRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin),
 ):
     """Store an API key securely in the OS Keychain / Credential Manager."""
     from core.services.llm_service import save_runtime_ai_config, set_provider_api_key
@@ -2093,9 +2103,9 @@ async def ai_keys_save_endpoint(
 
 
 @router.delete("/ai/keys/{provider}", response_model=BaseResponse)
-async def ai_keys_delete_endpoint(
+def ai_keys_delete_endpoint(
     provider: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin),
 ):
     """Delete a provider API key from OS Keychain / Credential Manager."""
     from core.services.llm_service import delete_provider_api_key
@@ -2327,7 +2337,7 @@ async def workflow_status(run_id: str):
         user_id = current_user_id.get() or "guest_user"
         if user_id not in ("guest_user", "default", "default-user") and run.owner_id != user_id:
             user = db.query(User).filter_by(id=user_id).first()
-            if not user or user.role != "admin":
+            if not user or not is_admin_role(user.role):
                 raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to view this run.")
 
         stages = db.query(PipelineStage).filter_by(run_id=run_id).order_by(PipelineStage.step_order).all()

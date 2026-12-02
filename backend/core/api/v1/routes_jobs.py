@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends
 from core.repositories.database import SessionLocal
 from core.models.models import WorkflowRun, PipelineStage, Dataset, User
-from core.auth import get_current_user
+from core.auth import get_current_user, is_admin_role
 import json
 
 router = APIRouter()
@@ -16,7 +16,7 @@ async def get_job_status(job_id: str, current_user: User = Depends(get_current_u
 
         # Tenant isolation & authorization check
         user_id = current_user.id
-        if run.owner_id != user_id and current_user.role != "admin":
+        if run.owner_id != user_id and not is_admin_role(current_user.role):
             raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to access this job.")
             
         stages = db.query(PipelineStage).filter_by(run_id=job_id).order_by(PipelineStage.step_order).all()

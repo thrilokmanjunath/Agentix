@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
-from core.auth import get_current_user
+from core.auth import get_current_user, is_admin_role
 from core.documents.pipeline import (
     create_document_and_job,
     export_document_artifact,
@@ -44,7 +44,7 @@ def _get_owned_doc(db: Session, doc_id: str, user: User) -> DocumentRecord:
     doc = db.query(DocumentRecord).filter_by(id=doc_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
-    if (user.role or "").lower() != "admin" and doc.owner_id != user.id:
+    if not is_admin_role(user.role) and doc.owner_id != user.id:
         raise HTTPException(status_code=403, detail="Forbidden: you do not have access to this document.")
     return doc
 
@@ -129,7 +129,7 @@ def list_documents_endpoint(
     db: Session = Depends(get_db),
 ):
     q = db.query(DocumentRecord)
-    if (current_user.role or "").lower() != "admin":
+    if not is_admin_role(current_user.role):
         q = q.filter(DocumentRecord.owner_id == current_user.id)
     docs = q.order_by(DocumentRecord.created_at.desc()).limit(100).all()
 
@@ -240,7 +240,7 @@ def search_documents_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    is_admin = (current_user.role or "").lower() == "admin"
+    is_admin = is_admin_role(current_user.role)
     hits = search_documents(
         db,
         owner_id=current_user.id,
@@ -258,7 +258,7 @@ def ask_documents_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    is_admin = (current_user.role or "").lower() == "admin"
+    is_admin = is_admin_role(current_user.role)
     hits = search_documents(
         db,
         owner_id=current_user.id,

@@ -79,7 +79,8 @@ def find_free_port() -> int:
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Agentix Desktop Backend Sidecar")
     parser.add_argument("--port", type=int, default=0, help="Port to bind to (0 = dynamic free port)")
-    parser.add_argument("--token", type=str, default="", help="Per-session authorization token")
+    parser.add_argument("--token", type=str, default="", help="DEPRECATED (visible in ps): prefer AGENTIX_SESSION_TOKEN env")
+    parser.add_argument("--instance", type=str, default="", help="Non-secret instance tag used by the desktop supervisor")
     parser.add_argument("--data-dir", type=str, default="", help="Directory for local database and storage")
     parser.add_argument("--cors-origin", type=str, default="", help="Additional CORS origins to permit")
     parser.add_argument("--smoke-check", action="store_true", help="Verify runtime imports and exit cleanly")
@@ -101,6 +102,15 @@ def _preload_macos_openmp() -> None:
 
 
 def _run_smoke_check() -> int:
+    import tempfile
+    # Importing the app initialises a DB: keep it in a throwaway directory so a
+    # smoke check never touches a real installation's data.
+    _smoke_dir = tempfile.mkdtemp(prefix="agentix-smoke-")
+    os.environ["AGENTIX_DATA_DIR"] = _smoke_dir
+    os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(_smoke_dir, "smoke.db")
+    os.environ.setdefault("JWT_SECRET_KEY", secrets.token_hex(32))
+    os.environ.setdefault("ENVIRONMENT", "production")
+    os.environ.setdefault("TELEMETRY_ENABLED", "false")
     os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
     os.environ.setdefault("FLAGS_enable_pir_api", "0")
     _preload_macos_openmp()
@@ -126,6 +136,7 @@ def _run_smoke_check() -> int:
         "core.security.credentials",
         "core.system.backup",
         "core.documents.pipeline",
+        "core.api.main",  # the real app: catches missing hidden imports in frozen builds
     ]:
         try:
             __import__(mod)
@@ -267,7 +278,11 @@ def main():
 
     # 1. Determine Port & Session Token
     port = args.port if args.port > 0 else find_free_port()
-    session_token = args.token.strip() or secrets.token_hex(24)
+    session_token = (
+        (os.environ.get("AGENTIX_SESSION_TOKEN") or "").strip()
+        or args.token.strip()
+        or secrets.token_hex(24)
+    )
 
     # 2. Prepare Persistent OS Application Data Directory
     data_dir = Path(args.data_dir).expanduser().resolve() if args.data_dir else get_default_data_dir().resolve()
