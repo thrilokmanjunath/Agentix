@@ -229,17 +229,30 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           if (isMounted) setSystemHealth({ online: false, pingMs: null, ollamaOnline: false });
         });
     };
-    checkHealth();
-    const healthInterval = setInterval(checkHealth, 15000);
-    const handleAiConfigChanged = () => checkHealth();
+    // Status poll: 30 s while visible, paused when hidden; focus refreshes are
+    // throttled so app switching doesn't stampede the backend (log showed up to
+    // 6 identical /ai/status requests within 100 ms).
+    let lastCheck = 0;
+    const throttledCheck = (minGapMs: number) => {
+      const now = Date.now();
+      if (now - lastCheck < minGapMs) return;
+      lastCheck = now;
+      checkHealth();
+    };
+    throttledCheck(0);
+    const healthInterval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') throttledCheck(25000);
+    }, 30000);
+    const handleAiConfigChanged = () => throttledCheck(0);
+    const handleFocus = () => throttledCheck(30000);
     window.addEventListener('agentix-ai-config-changed', handleAiConfigChanged);
-    window.addEventListener('focus', handleAiConfigChanged);
+    window.addEventListener('focus', handleFocus);
 
     return () => {
       isMounted = false;
       clearInterval(healthInterval);
       window.removeEventListener('agentix-ai-config-changed', handleAiConfigChanged);
-      window.removeEventListener('focus', handleAiConfigChanged);
+      window.removeEventListener('focus', handleFocus);
     };
   }, [desktopRefreshNonce, router]);
 

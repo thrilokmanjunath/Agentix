@@ -155,12 +155,12 @@ async def test_jobs_idor_and_tenant_isolation():
 
         # Simulate attacker Bob attempting to view tenant Alice's run
         with pytest.raises(HTTPException) as exc_info:
-            await routes_jobs.get_job_status(test_run_id, current_user=attacker)
+            routes_jobs.get_job_status(test_run_id, current_user=attacker)
         assert exc_info.value.status_code == 403
         assert "Forbidden" in exc_info.value.detail
 
         # Simulate legitimate owner Alice viewing their run
-        res = await routes_jobs.get_job_status(test_run_id, current_user=owner)
+        res = routes_jobs.get_job_status(test_run_id, current_user=owner)
         assert res["job_id"] == test_run_id
         assert res["status"] == "completed"
 

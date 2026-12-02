@@ -107,7 +107,7 @@ def validate_csv_content(file_path: str):
         raise ValueError(str(e))
 
 @router.post("/upload/init")
-async def upload_init(req: UploadInitReq):
+def upload_init(req: UploadInitReq):
     # Extension validation
     ext = os.path.splitext(req.file_name)[1].lower()
     if ext not in ALLOWED_EXTENSIONS:

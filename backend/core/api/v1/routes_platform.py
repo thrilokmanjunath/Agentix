@@ -92,7 +92,7 @@ def _stage_result(db: Session, run_id: str, agent_name: str) -> Optional[Dict[st
 
 
 @router.post("/profile", response_model=BaseResponse)
-async def profile_endpoint(req: DatasetRequest):
+def profile_endpoint(req: DatasetRequest):
     # Bug fix: this endpoint used to unconditionally call orchestrator.start_pipeline()
     # + re-run ProfilingAgent live against data_service's in-memory dict, every time it
     # was hit. Two real problems resulted: (1) data_service is keyed only by dataset_name,
@@ -137,7 +137,7 @@ async def profile_endpoint(req: DatasetRequest):
 # parquet/session bookkeeping to run a single stage in isolation safely, so
 # rather than fake success we say plainly that they're not available.
 @router.post("/clean", response_model=BaseResponse)
-async def clean_endpoint(req: DatasetRequest):
+def clean_endpoint(req: DatasetRequest):
     raise HTTPException(
         status_code=501,
         detail="Standalone cleaning is not available; cleaning runs automatically as part of the full pipeline (start-workflow).",
@@ -145,7 +145,7 @@ async def clean_endpoint(req: DatasetRequest):
 
 
 @router.post("/feature-engineering", response_model=BaseResponse)
-async def fe_endpoint(req: DatasetRequest):
+def fe_endpoint(req: DatasetRequest):
     raise HTTPException(
         status_code=501,
         detail="Standalone feature engineering is not available; it runs automatically as part of the full pipeline (start-workflow).",
@@ -153,7 +153,7 @@ async def fe_endpoint(req: DatasetRequest):
 
 
 @router.get("/eda", response_model=BaseResponse)
-async def eda_endpoint(dataset_name: str):
+def eda_endpoint(dataset_name: str):
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -237,7 +237,7 @@ def _leaderboard_from_stages(db: Session, run_id: Optional[str], dataset_name: O
 
 
 @router.get("/algorithms", response_model=BaseResponse)
-async def list_algorithms_endpoint(task_type: Optional[str] = None):
+def list_algorithms_endpoint(task_type: Optional[str] = None):
     """
     Returns the Agentix Algorithm Registry catalog.
     Can be filtered by task_type (classification, regression, clustering, dimensionality_reduction, time_series).
@@ -263,7 +263,7 @@ async def list_algorithms_endpoint(task_type: Optional[str] = None):
 
 
 @router.post("/automl/run", response_model=BaseResponse)
-async def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(set_user_context)):
+def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(set_user_context)):
     """
     Triggers an intelligent multi-candidate AutoML exploration run with CV, SHAP, and saved model artifact.
     """
@@ -389,7 +389,7 @@ async def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depend
 
 
 @router.post("/predict", response_model=BaseResponse)
-async def predict_endpoint(req: PredictRequest, current_user: User = Depends(set_user_context)):
+def predict_endpoint(req: PredictRequest, current_user: User = Depends(set_user_context)):
     """Execute real inference on input rows using saved model artifact, or return trained schema."""
     import joblib
     from core.automl.preprocessing import LeakFreePreprocessor
@@ -475,7 +475,7 @@ async def predict_endpoint(req: PredictRequest, current_user: User = Depends(set
 
 
 @router.get("/automl", response_model=BaseResponse)
-async def automl_endpoint(dataset_name: str):
+def automl_endpoint(dataset_name: str):
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -652,7 +652,7 @@ def _resolve_xai_attribution(
 
 
 @router.get("/xai", response_model=BaseResponse)
-async def xai_endpoint(dataset_name: str):
+def xai_endpoint(dataset_name: str):
     db = SessionLocal()
     try:
         dataset, run = _latest_dataset_and_run(db, dataset_name)
@@ -776,7 +776,7 @@ def _resolve_active_llm(
 
 
 @router.get("/insights", response_model=BaseResponse)
-async def insights_endpoint(dataset_name: str):
+def insights_endpoint(dataset_name: str):
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -823,7 +823,7 @@ async def insights_endpoint(dataset_name: str):
 
 
 @router.get("/recommendations", response_model=BaseResponse)
-async def recommendations_endpoint(dataset_name: str):
+def recommendations_endpoint(dataset_name: str):
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -849,7 +849,7 @@ async def recommendations_endpoint(dataset_name: str):
 
 
 @router.get("/reports", response_model=BaseResponse)
-async def reports_endpoint(dataset_name: str):
+def reports_endpoint(dataset_name: str):
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -867,7 +867,7 @@ class ReportExportRequest(BaseModel):
 
 
 @router.post("/reports/export")
-async def export_executive_report_endpoint(
+def export_executive_report_endpoint(
     req: ReportExportRequest,
     current_user: User = Depends(set_user_context),
 ):
@@ -950,7 +950,7 @@ async def export_executive_report_endpoint(
 
 
 @router.get("/knowledge-graph", response_model=BaseResponse)
-async def knowledge_graph_endpoint(
+def knowledge_graph_endpoint(
     dataset_name: Optional[str] = None,
     current_user: User = Depends(set_user_context),
 ):
@@ -1039,7 +1039,7 @@ async def knowledge_graph_endpoint(
 
 
 @router.post("/chat", response_model=BaseResponse)
-async def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_context)):
+def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_context)):
     query = getattr(req, "query", "")
     dataset_name = getattr(req, "dataset_name", None)
     tenant_id = getattr(req, "tenant_id", None) or "default"
@@ -1386,38 +1386,35 @@ def _prepare_chat_context_and_attachments(
     }
 
 
-@router.post("/chat/stream")
-async def chat_stream_endpoint(
-    req: ChatRequest,
-    request: Request,
-    current_user: User = Depends(set_user_context),
-):
-    """Streaming SSE chat completion supporting multi-turn history, images, doc citations, guardrails, and telemetry."""
-    from core.services.llm_service import stream_generate
+CHAT_HISTORY_TURNS = 12
 
-    query = getattr(req, "query", "") or ""
-    dataset_name = getattr(req, "dataset_name", None)
-    tenant_id = getattr(req, "tenant_id", None) or "default"
 
-    guard_res = guardrail_engine.sanitize_input(query)
-    sanitized_query = guard_res.sanitized_text
+def _load_prior_messages(db_ctx, conv_id: str, regenerate_message_id: Optional[str]) -> List[Dict[str, str]]:
+    """Return the most recent CHAT_HISTORY_TURNS messages in chronological order.
 
-    provider, model = await asyncio.to_thread(
-        _resolve_active_llm,
-        getattr(req, "model", None),
-        getattr(req, "provider", None),
+    Previously this selected the *oldest* 12 (ORDER BY asc LIMIT 12), so long
+    conversations lost all recent context. On regenerate, the user turn being
+    answered is re-sent by the caller, so it is dropped from history here
+    instead of appearing twice."""
+    rows = (
+        db_ctx.query(ChatMessage)
+        .filter_by(conversation_id=conv_id)
+        .order_by(ChatMessage.created_at.desc())
+        .limit(CHAT_HISTORY_TURNS + 1)
+        .all()
     )
-    if not model or not provider:
-        req_prov = getattr(req, "provider", None)
-        err_msg = (
-            f"Requested AI provider '{req_prov}' is unavailable or offline. Verify Ollama is running or configure API keys in Settings."
-            if req_prov
-            else "No local or configured AI model is active. Start Ollama or configure an API key in Settings."
-        )
-        async def unavailable_gen():
-            yield f"data: {json.dumps({'type': 'error', 'error': err_msg, 'done': True})}\n\n"
-        return StreamingResponse(unavailable_gen(), media_type="text/event-stream")
+    rows = list(reversed(rows))
+    if regenerate_message_id and rows and rows[-1].role not in ("agent", "assistant"):
+        rows = rows[:-1]
+    rows = rows[-CHAT_HISTORY_TURNS:]
+    return [
+        {"role": "assistant" if r.role in ("agent", "assistant") else "user", "content": r.content or ""}
+        for r in rows
+    ]
 
+
+def _build_stream_context(req, current_user, sanitized_query, provider, model, dataset_name):
+    """Synchronous chat-stream preparation (DB reads, attachment OCR, document grounding)."""
     context_blob = ""
     if dataset_name:
         db = SessionLocal()
@@ -1465,20 +1462,49 @@ async def chat_stream_endpoint(
                     if target_msg and target_msg.role in ("agent", "assistant"):
                         db_ctx.delete(target_msg)
                         db_ctx.commit()
-                rows = (
-                    db_ctx.query(ChatMessage)
-                    .filter_by(conversation_id=conv_id)
-                    .order_by(ChatMessage.created_at.asc())
-                    .limit(12)
-                    .all()
-                )
-                for r in rows:
-                    prior_messages.append({
-                        "role": "assistant" if r.role in ("agent", "assistant") else "user",
-                        "content": r.content or "",
-                    })
+                prior_messages = _load_prior_messages(db_ctx, conv_id, req.regenerate_message_id)
     finally:
         db_ctx.close()
+    return context_blob, prior_messages, prep
+
+
+@router.post("/chat/stream")
+async def chat_stream_endpoint(
+    req: ChatRequest,
+    request: Request,
+    current_user: User = Depends(set_user_context),
+):
+    """Streaming SSE chat completion supporting multi-turn history, images, doc citations, guardrails, and telemetry."""
+    from core.services.llm_service import stream_generate
+
+    query = getattr(req, "query", "") or ""
+    dataset_name = getattr(req, "dataset_name", None)
+    tenant_id = getattr(req, "tenant_id", None) or "default"
+
+    guard_res = guardrail_engine.sanitize_input(query)
+    sanitized_query = guard_res.sanitized_text
+
+    provider, model = await asyncio.to_thread(
+        _resolve_active_llm,
+        getattr(req, "model", None),
+        getattr(req, "provider", None),
+    )
+    if not model or not provider:
+        req_prov = getattr(req, "provider", None)
+        err_msg = (
+            f"Requested AI provider '{req_prov}' is unavailable or offline. Verify Ollama is running or configure API keys in Settings."
+            if req_prov
+            else "No local or configured AI model is active. Start Ollama or configure an API key in Settings."
+        )
+        async def unavailable_gen():
+            yield f"data: {json.dumps({'type': 'error', 'error': err_msg, 'done': True})}\n\n"
+        return StreamingResponse(unavailable_gen(), media_type="text/event-stream")
+
+    conv_id = req.conversation_id
+    # All DB / OCR / document work happens off the event loop.
+    context_blob, prior_messages, prep = await asyncio.to_thread(
+        _build_stream_context, req, current_user, sanitized_query, provider, model, dataset_name
+    )
 
     system_prompt = (
         "You are Agentix, an analytical AI assistant. Be concise, truthful, and cite any provided context or document pages cleanly."
@@ -1546,59 +1572,67 @@ async def chat_stream_endpoint(
             cancel_stream.set()
 
         full_text = "".join(accumulated).strip() or done_meta.get("text", "")
+        if not full_text.strip():
+            # Never present an empty/failed generation as an answer.
+            yield f"data: {json.dumps({'type': 'error', 'error': 'The model returned no output. Check that the model is loaded and try again.', 'done': True})}\n\n"
+            return
         out_safe, out_checked = guardrail_engine.scan_output(full_text)
         final_text = out_checked if out_safe else "Model output withheld due to internal policy check."
 
         latency_ms = int(round(done_meta.get("latency_ms", 0) or 0))
         approx_tokens = int(done_meta.get("approx_tokens", 0) or max(1, len(final_text.split())))
-        saved_conv_id = conv_id
-        user_msg_id = None
-        agent_msg_id = None
-        db_save = SessionLocal()
-        try:
-            conv = None
-            if saved_conv_id:
-                conv = db_save.query(Conversation).filter_by(id=saved_conv_id).first()
-                if conv and not is_admin_role(current_user.role) and conv.owner_id != current_user.id:
-                    conv = None
-            if not conv:
-                title = sanitized_query[:36] + ("..." if len(sanitized_query) > 36 else "")
-                conv = Conversation(title=title or "New Conversation", owner_id=current_user.id, tenant_id=tenant_id)
-                db_save.add(conv)
-                db_save.commit()
-                db_save.refresh(conv)
-            saved_conv_id = conv.id
-            if not req.regenerate_message_id:
-                um = ChatMessage(
+        def _persist():
+            saved_conv_id = conv_id
+            user_msg_id = None
+            agent_msg_id = None
+            db_save = SessionLocal()
+            try:
+                conv = None
+                if saved_conv_id:
+                    conv = db_save.query(Conversation).filter_by(id=saved_conv_id).first()
+                    if conv and not is_admin_role(current_user.role) and conv.owner_id != current_user.id:
+                        conv = None
+                if not conv:
+                    title = sanitized_query[:36] + ("..." if len(sanitized_query) > 36 else "")
+                    conv = Conversation(title=title or "New Conversation", owner_id=current_user.id, tenant_id=tenant_id)
+                    db_save.add(conv)
+                    db_save.commit()
+                    db_save.refresh(conv)
+                saved_conv_id = conv.id
+                if not req.regenerate_message_id:
+                    um = ChatMessage(
+                        conversation_id=saved_conv_id,
+                        role="user",
+                        content=sanitized_query,
+                        attachments_json=json.dumps(prep["attachments_meta"]) if prep["attachments_meta"] else None,
+                    )
+                    db_save.add(um)
+                    db_save.flush()
+                    user_msg_id = um.id
+                am = ChatMessage(
                     conversation_id=saved_conv_id,
-                    role="user",
-                    content=sanitized_query,
-                    attachments_json=json.dumps(prep["attachments_meta"]) if prep["attachments_meta"] else None,
+                    role="agent",
+                    content=final_text,
+                    model=model,
+                    latency_ms=latency_ms,
+                    tokens=approx_tokens,
+                    cached=False,
+                    guardrail_status="Layer 6 Certified",
+                    citations_json=json.dumps(prep["citations"]) if prep["citations"] else None,
                 )
-                db_save.add(um)
+                db_save.add(am)
                 db_save.flush()
-                user_msg_id = um.id
-            am = ChatMessage(
-                conversation_id=saved_conv_id,
-                role="agent",
-                content=final_text,
-                model=model,
-                latency_ms=latency_ms,
-                tokens=approx_tokens,
-                cached=False,
-                guardrail_status="Layer 6 Certified",
-                citations_json=json.dumps(prep["citations"]) if prep["citations"] else None,
-            )
-            db_save.add(am)
-            db_save.flush()
-            agent_msg_id = am.id
-            conv.updated_at = datetime.utcnow()
-            db_save.commit()
-        except Exception as exc:
-            logger.warning(f"Failed saving streamed conversation: {exc}")
-            db_save.rollback()
-        finally:
-            db_save.close()
+                agent_msg_id = am.id
+                conv.updated_at = datetime.utcnow()
+                db_save.commit()
+            except Exception as exc:
+                logger.warning(f"Failed saving streamed conversation: {exc}")
+                db_save.rollback()
+            finally:
+                db_save.close()
+            return saved_conv_id, user_msg_id, agent_msg_id
+
+        saved_conv_id, user_msg_id, agent_msg_id = await asyncio.to_thread(_persist)
 
         yield f"data: {json.dumps({'type': 'done', 'response': final_text, 'provider': provider, 'model': model, 'conversation_id': saved_conv_id, 'user_message_id': user_msg_id, 'message_id': agent_msg_id, 'latency_ms': latency_ms, 'approx_tokens': approx_tokens, 'pii_redacted': guard_res.pii_counts, 'vision_fallback_ocr': prep['vision_fallback_ocr'], 'vision_note': prep['vision_note'], 'citations': prep['citations'], 'attachments': prep['attachments_meta']})}\n\n"
 
@@ -1632,7 +1666,7 @@ async def upload_chat_image_attachment(
 
 
 @router.get("/attachments/{att_id}/raw")
-async def get_chat_image_attachment_raw(
+def get_chat_image_attachment_raw(
     att_id: str,
     current_user: User = Depends(get_current_user),
 ):
@@ -1659,7 +1693,7 @@ class MessageFeedbackRequest(BaseModel):
 
 
 @router.post("/conversations/{conversation_id}/messages/{message_id}/feedback", response_model=BaseResponse)
-async def set_message_feedback(
+def set_message_feedback(
     conversation_id: str,
     message_id: str,
     req: MessageFeedbackRequest,
@@ -1852,14 +1886,14 @@ class MCPExecuteRequest(BaseModel):
 
 
 @router.get("/mcp/tools", response_model=BaseResponse)
-async def list_mcp_tools():
+def list_mcp_tools():
     """Lists all tools exposed through the Model Context Protocol (MCP) interface."""
     tools = mcp_registry.list_tools()
     return BaseResponse(status="success", message="OK", data={"tools": tools, "count": len(tools)})
 
 
 @router.post("/mcp/execute", response_model=BaseResponse)
-async def execute_mcp_tool(
+def execute_mcp_tool(
     req: MCPExecuteRequest,
     current_user: User = Depends(get_current_user),
 ):
@@ -1887,7 +1921,7 @@ async def execute_mcp_tool(
 # ---------------------------------------------------------------------------
 
 @router.get("/ai/cache/metrics", response_model=BaseResponse)
-async def cache_metrics():
+def cache_metrics():
     """Retrieves real-time exact-match inference cache statistics and saved latency."""
     return BaseResponse(status="success", message="OK", data=llm_cache.get_metrics())
 
@@ -1899,7 +1933,7 @@ class EvalRunRequest(BaseModel):
 
 
 @router.post("/ai/evaluations/run", response_model=BaseResponse)
-async def run_ai_evaluation(req: EvalRunRequest):
+def run_ai_evaluation(req: EvalRunRequest):
     """Runs automated factual grounding, answer relevancy, and context recall evaluation."""
     report = ai_evaluator.evaluate(question=req.question, answer=req.answer, context=req.context)
     return BaseResponse(status="success", message="OK", data=report.evaluation_metadata)
@@ -1919,12 +1953,19 @@ class InferenceTestRequest(BaseModel):
     api_key: Optional[str] = None
 
 
-@router.get("/ai/status", response_model=BaseResponse)
-async def ai_status_endpoint():
-    """Retrieve full AI inference subsystem status, detected local models, and API-key cloud models."""
+_AI_STATUS_TTL_S = 5.0
+_ai_status_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
+_ai_status_lock: Optional[asyncio.Lock] = None
+
+
+def invalidate_ai_status_cache() -> None:
+    _ai_status_cache["ts"] = 0.0
+
+
+def _compute_ai_status() -> Dict[str, Any]:
     from core.services.llm_service import get_masked_ai_config
 
-    registry = await asyncio.to_thread(ModelRegistry.get_registry)
+    registry = ModelRegistry.get_registry()
     ollama_models = registry.get("local_ollama_models", [])
     registry["ollama_connection"] = (
         {
@@ -1940,8 +1981,31 @@ async def ai_status_endpoint():
             "provider": "ollama",
         }
     )
-    registry["config"] = get_masked_ai_config()
-    return BaseResponse(status="success", message="OK", data=registry)
+    registry["config"] = get_masked_ai_config()  # Keychain reads: keep off the event loop
+    return registry
+
+
+@router.get("/ai/status", response_model=BaseResponse)
+async def ai_status_endpoint(refresh: bool = False):
+    """Retrieve full AI inference subsystem status, detected local models, and API-key cloud models.
+
+    Single-flight + short TTL: concurrent callers (several components mount and
+    poll this at once) share one registry scan instead of each probing Ollama,
+    the manifest directory, the Keychain and cloud APIs."""
+    global _ai_status_lock
+    if _ai_status_lock is None:
+        _ai_status_lock = asyncio.Lock()
+    now = time.monotonic()
+    cached = _ai_status_cache["data"]
+    if not refresh and cached is not None and now - _ai_status_cache["ts"] < _AI_STATUS_TTL_S:
+        return BaseResponse(status="success", message="OK", data=cached)
+    async with _ai_status_lock:
+        cached = _ai_status_cache["data"]
+        if not refresh and cached is not None and time.monotonic() - _ai_status_cache["ts"] < _AI_STATUS_TTL_S:
+            return BaseResponse(status="success", message="OK", data=cached)
+        data = await asyncio.to_thread(_compute_ai_status)
+        _ai_status_cache.update(ts=time.monotonic(), data=data)
+    return BaseResponse(status="success", message="OK", data=data)
 
 
 @router.get("/ai/models", response_model=BaseResponse)
@@ -1998,7 +2062,7 @@ async def start_ollama_daemon_endpoint():
 
 
 @router.post("/ai/models/discover", response_model=BaseResponse)
-async def ai_discover_models_endpoint(req: AIModelDiscoveryRequest):
+def ai_discover_models_endpoint(req: AIModelDiscoveryRequest):
     """Discover available models for a specific provider using a supplied or already-configured API key."""
     prov = req.provider.lower()
     if prov in ("gemini", "openai", "anthropic", "openai_compatible"):
@@ -2048,6 +2112,7 @@ def ai_config_update_endpoint(req: AIConfigUpdateRequest, current_user: User = D
         masked = save_runtime_ai_config(payload)
     except LLMUnavailableError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    invalidate_ai_status_cache()
     registry = ModelRegistry.get_registry()
     registry["config"] = masked
     return BaseResponse(status="success", message="AI configuration updated", data=registry)
@@ -2088,6 +2153,7 @@ def ai_keys_save_endpoint(
     from core.services.llm_service import save_runtime_ai_config, set_provider_api_key
     try:
         res = set_provider_api_key(provider, req.api_key)
+        invalidate_ai_status_cache()
         norm_prov = res["provider"]
         extras: Dict[str, Any] = {}
         if norm_prov == "openai_compatible":
@@ -2111,19 +2177,20 @@ def ai_keys_delete_endpoint(
     from core.services.llm_service import delete_provider_api_key
     try:
         res = delete_provider_api_key(provider)
+        invalidate_ai_status_cache()
         return BaseResponse(status="success", message=f"Removed {provider} credential", data=res)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/ai/ollama/running", response_model=BaseResponse)
-async def ollama_running_models_endpoint():
+def ollama_running_models_endpoint():
     """Return currently active Ollama models in memory (/api/ps)."""
     return BaseResponse(status="success", message="OK", data={"models": ModelRegistry.get_running_ollama_models()})
 
 
 @router.get("/ai/ollama/models/{model_name:path}/show", response_model=BaseResponse)
-async def ollama_show_model_endpoint(model_name: str):
+def ollama_show_model_endpoint(model_name: str):
     """Inspect Ollama model capabilities (vision vs text-only, context window) via /api/show."""
     info = ModelRegistry.inspect_ollama_model(model_name)
     return BaseResponse(status="success", message="OK", data=info)
@@ -2140,23 +2207,32 @@ async def ollama_pull_model_endpoint(
     cancel_event = threading.Event()
 
     async def event_generator():
+        _end = object()
         try:
-            for item in pull_ollama_model_stream(req.model, cancel_event=cancel_event):
+            # The pull stream is a blocking HTTP iterator: advance it in a worker
+            # thread so a multi-GB download never stalls the event loop.
+            it = pull_ollama_model_stream(req.model, cancel_event=cancel_event)
+            while True:
+                item = await asyncio.to_thread(next, it, _end)
+                if item is _end:
+                    break
                 if await request.is_disconnected():
                     cancel_event.set()
                     break
                 yield f"data: {json.dumps(item)}\n\n"
-                await asyncio.sleep(0)
         except LLMUnavailableError as exc:
             yield f"data: {json.dumps({'status': 'error', 'error': str(exc), 'done': True})}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'status': 'error', 'error': str(exc), 'done': True})}\n\n"
+        finally:
+            ModelRegistry.clear_ollama_list_cache()
+            invalidate_ai_status_cache()
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 @router.delete("/ai/ollama/models/{model_name:path}", response_model=BaseResponse)
-async def ollama_delete_model_endpoint(
+def ollama_delete_model_endpoint(
     model_name: str,
     current_user: User = Depends(get_current_user),
 ):
@@ -2164,13 +2240,15 @@ async def ollama_delete_model_endpoint(
     from core.services.llm_service import delete_ollama_model
     try:
         res = delete_ollama_model(model_name)
+        ModelRegistry.clear_ollama_list_cache()
+        invalidate_ai_status_cache()
         return BaseResponse(status="success", message=f"Deleted model {model_name}", data=res)
     except (ValueError, LLMUnavailableError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/ai/test-connection", response_model=BaseResponse)
-async def ai_test_connection_endpoint(req: ConnectionTestRequest):
+def ai_test_connection_endpoint(req: ConnectionTestRequest):
     """Test connectivity and model discovery for a local or cloud inference provider."""
     from core.services.llm_service import test_provider_connection
     result = test_provider_connection(req.provider, req.base_url, req.api_key)
@@ -2219,7 +2297,7 @@ async def ai_test_inference_endpoint(req: InferenceTestRequest):
 
 
 @router.get("/connector/token", response_model=BaseResponse)
-async def get_connector_token_endpoint():
+def get_connector_token_endpoint():
     """Generates a secure, scoped pairing token for the user's local connector companion."""
     from core.services.connector_service import generate_pairing_token
     uid = current_user_id.get() or "guest_user"
@@ -2238,7 +2316,7 @@ async def get_connector_token_endpoint():
 
 
 @router.get("/connector/status", response_model=BaseResponse)
-async def get_connector_status_endpoint():
+def get_connector_status_endpoint():
     """Inspects whether a local connector companion is actively paired and online for this user."""
     from core.services.connector_service import connector_manager
     uid = current_user_id.get() or "guest_user"
@@ -2305,7 +2383,7 @@ async def connector_websocket_endpoint(websocket: WebSocket, token: Optional[str
 
 
 @router.get("/mlops", response_model=BaseResponse)
-async def mlops_endpoint():
+def mlops_endpoint():
     # No real experiment-tracking/drift-detection/deployment system exists in
     # this codebase yet - returning fake "Healthy"/drift numbers here would be
     # exactly the fabricated-success pattern this audit is meant to remove.
@@ -2313,7 +2391,7 @@ async def mlops_endpoint():
 
 
 @router.post("/start-workflow", response_model=BaseResponse)
-async def start_workflow_endpoint(req: DatasetRequest, background_tasks: BackgroundTasks):
+def start_workflow_endpoint(req: DatasetRequest, background_tasks: BackgroundTasks):
     user_id = current_user_id.get() or "guest_user"
     try:
         run_id = orchestrator.start_pipeline(user_id=user_id)
@@ -2326,7 +2404,7 @@ async def start_workflow_endpoint(req: DatasetRequest, background_tasks: Backgro
 
 
 @router.get("/workflow-status", response_model=BaseResponse)
-async def workflow_status(run_id: str):
+def workflow_status(run_id: str):
     db = SessionLocal()
     try:
         run = db.query(WorkflowRun).filter_by(id=run_id).first()
@@ -2364,7 +2442,7 @@ async def workflow_status(run_id: str):
 
 
 @router.get("/dashboard-metrics", response_model=BaseResponse)
-async def dashboard_metrics_endpoint(current_user: User = Depends(set_user_context)):
+def dashboard_metrics_endpoint(current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
         user_id = current_user.id or current_user_id.get() or "guest_user"
@@ -2437,12 +2515,12 @@ async def dashboard_metrics_endpoint(current_user: User = Depends(set_user_conte
 
 
 @router.post("/demo/load", response_model=BaseResponse)
-async def load_demo_endpoint(dataset_type: str):
+def load_demo_endpoint(dataset_type: str):
     raise HTTPException(status_code=501, detail="No bundled demo dataset is available yet.")
 
 
 @router.get("/system-health", response_model=BaseResponse)
-async def system_health_endpoint():
+def system_health_endpoint():
     hardware = HardwareDetector.scan()
     registry = ModelRegistry.get_registry()
     data = {
@@ -2457,7 +2535,7 @@ async def system_health_endpoint():
 
 
 @router.get("/storage", response_model=BaseResponse)
-async def storage_endpoint():
+def storage_endpoint():
     """Real disk usage for the persistent OS Agentix data directories."""
     data_root = str(get_data_root())
     upload_dir = str(get_temp_uploads_dir())
@@ -2483,12 +2561,12 @@ async def storage_endpoint():
 
 
 @router.get("/model-registry", response_model=BaseResponse)
-async def model_registry_endpoint():
+def model_registry_endpoint():
     return BaseResponse(status="success", message="OK", data=ModelRegistry.get_registry())
 
 
 @router.get("/experiment-runs", response_model=BaseResponse)
-async def experiment_runs_endpoint(dataset_name: Optional[str] = None, current_user: User = Depends(set_user_context)):
+def experiment_runs_endpoint(dataset_name: Optional[str] = None, current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
         user_id = current_user.id or current_user_id.get() or "guest_user"
@@ -2528,7 +2606,7 @@ async def experiment_runs_endpoint(dataset_name: Optional[str] = None, current_u
 
 
 @router.get("/dataset-versions", response_model=BaseResponse)
-async def dataset_versions_endpoint(dataset_name: str, current_user: User = Depends(set_user_context)):
+def dataset_versions_endpoint(dataset_name: str, current_user: User = Depends(set_user_context)):
     from core.models.models import DatasetVersion
 
     db = SessionLocal()
@@ -2581,12 +2659,12 @@ async def dataset_versions_endpoint(dataset_name: str, current_user: User = Depe
 
 
 @router.post("/dataset-versions/rollback", response_model=BaseResponse)
-async def rollback_dataset_version_endpoint(req: DatasetRequest, version: int):
+def rollback_dataset_version_endpoint(req: DatasetRequest, version: int):
     raise HTTPException(status_code=501, detail="Dataset versioning is not implemented yet.")
 
 
 @router.get("/benchmark-stats", response_model=BaseResponse)
-async def benchmark_stats_endpoint():
+def benchmark_stats_endpoint():
     # Real counts from the database - the frontend previously showed a
     # hardcoded 142/4890/892 whenever this call failed (it always failed:
     # the route didn't exist here at all, and the frontend proxy pointed at
@@ -2635,7 +2713,7 @@ async def benchmark_stats_endpoint():
 
 
 @router.get("/recent-activity", response_model=BaseResponse)
-async def recent_activity_endpoint(current_user: User = Depends(set_user_context)):
+def recent_activity_endpoint(current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
         user_id = current_user.id or current_user_id.get() or "guest_user"

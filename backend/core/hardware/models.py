@@ -81,6 +81,11 @@ _OLLAMA_SHOW_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 60.0
 _FAIL_CACHE_TTL_SEC = 15.0
 _SHOW_CACHE_TTL_SEC = 30.0
+# Installed-model list cache: chat routing used to hit /api/tags + /api/ps +
+# one /api/show per model on EVERY chat request.
+_OLLAMA_LIST_CACHE: Dict[Tuple[str, bool], Tuple[float, List[Dict[str, Any]]]] = {}
+_OLLAMA_LIST_TTL_SEC = 10.0
+_OLLAMA_EMPTY_TTL_SEC = 2.0  # re-probe quickly so a just-started daemon is noticed
 
 
 def _mask_key(secret: Optional[str]) -> str:
@@ -192,7 +197,25 @@ class ModelRegistry:
         return running
 
     @staticmethod
+    def clear_ollama_list_cache() -> None:
+        _OLLAMA_LIST_CACHE.clear()
+
+    @staticmethod
     def get_ollama_models(include_details: bool = True) -> List[Dict[str, Any]]:
+        """Installed Ollama models (short TTL cache; see _OLLAMA_LIST_TTL_SEC)."""
+        key = (settings.OLLAMA_BASE_URL.rstrip('/'), bool(include_details))
+        hit = _OLLAMA_LIST_CACHE.get(key)
+        now = time.monotonic()
+        if hit is not None:
+            ttl = _OLLAMA_LIST_TTL_SEC if hit[1] else _OLLAMA_EMPTY_TTL_SEC
+            if now - hit[0] < ttl:
+                return [dict(m) for m in hit[1]]
+        models = ModelRegistry._fetch_ollama_models(include_details)
+        _OLLAMA_LIST_CACHE[key] = (time.monotonic(), [dict(m) for m in models])
+        return models
+
+    @staticmethod
+    def _fetch_ollama_models(include_details: bool = True) -> List[Dict[str, Any]]:
         """Query live local Ollama daemon for installed models using fast proxy-free loopback REST."""
         models: List[Dict[str, Any]] = []
         base_url = settings.OLLAMA_BASE_URL.rstrip('/')

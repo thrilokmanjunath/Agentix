@@ -150,6 +150,79 @@ function getDateGroup(isoString?: string | null): 'Today' | 'Yesterday' | 'Previ
   }
 }
 
+
+/**
+ * Memoised markdown body: during streaming only the message whose content
+ * changed re-renders; previous messages skip re-parsing their markdown.
+ */
+const MarkdownMessage = React.memo(
+  function MarkdownMessage({
+    content,
+    msgId,
+    codeCopied,
+    onCopy,
+  }: {
+    content: string;
+    msgId: string;
+    codeCopied: boolean;
+    onCopy: (id: string, text: string) => void;
+  }) {
+    return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        h1: ({ ...props }) => <h1 className="text-xl font-bold text-[var(--text-primary)] pb-1.5 border-b border-[var(--border-subtle)]" {...props} />,
+        h2: ({ ...props }) => <h2 className="text-lg font-bold text-[var(--text-primary)] mt-4 mb-2" {...props} />,
+        h3: ({ ...props }) => <h3 className="text-sm font-bold text-[var(--accent-primary)] uppercase tracking-wider mt-3 mb-1" {...props} />,
+        p: ({ ...props }) => <p className="text-sm leading-relaxed text-[var(--text-primary)] mb-2.5" {...props} />,
+        ul: ({ ...props }) => <ul className="list-disc pl-5 space-y-1 text-sm text-[var(--text-primary)]" {...props} />,
+        ol: ({ ...props }) => <ol className="list-decimal pl-5 space-y-1 text-sm text-[var(--text-primary)]" {...props} />,
+        li: ({ ...props }) => <li className="leading-relaxed" {...props} />,
+        blockquote: ({ ...props }) => <blockquote className="border-l-3 border-[var(--accent-primary)] pl-3.5 py-1 text-[var(--text-secondary)] italic bg-[var(--surface-secondary)]/50 rounded-r-lg" {...props} />,
+        table: ({ ...props }) => (
+          <div className="overflow-x-auto my-3 rounded-xl border border-[var(--border-subtle)]">
+            <table className="w-full text-left text-xs border-collapse" {...props} />
+          </div>
+        ),
+        thead: ({ ...props }) => <thead className="bg-[var(--surface-secondary)] text-[var(--text-primary)] border-b border-[var(--border-subtle)] font-mono text-[11px]" {...props} />,
+        th: ({ ...props }) => <th className="p-2.5 font-bold" {...props} />,
+        td: ({ ...props }) => <td className="p-2.5 border-t border-[var(--border-subtle)] font-mono" {...props} />,
+        code: ({ className, children, ...props }: any) => {
+          const isBlock = Boolean(className);
+          if (isBlock) {
+            return (
+              <div className="my-3 rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-secondary)]">
+                <div className="px-4 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)]">
+                  <span>Code Block</span>
+                  <button
+                    onClick={() => onCopy(msgId + '-code', String(children))}
+                    className="hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
+                  >
+                    {codeCopied ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre className="p-4 text-xs font-mono text-[var(--text-primary)] overflow-x-auto bg-transparent">
+                  <code>{children}</code>
+                </pre>
+              </div>
+            );
+          }
+          return (
+            <code className="px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-[var(--accent-primary)] font-mono text-xs font-semibold" {...props}>
+              {children}
+            </code>
+          );
+        }
+      }}
+    >
+      {content}
+    </ReactMarkdown>
+    );
+  },
+  (a, b) => a.content === b.content && a.msgId === b.msgId && a.codeCopied === b.codeCopied
+);
+
 export default function AgentConsolePage() {
   const selectedDataset = usePlatformStore(state => state.datasetName);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -314,9 +387,10 @@ export default function AgentConsolePage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          // Selecting a model never changes the institution-wide privacy policy
+          // (inference mode / cloud fallback); that is an admin setting.
           ai_provider: item.provider,
           active_model: item.name,
-          ...(!item.isLocal ? { inference_mode: 'auto', allow_cloud_fallback: true } : {}),
         }),
       });
       if (res.ok) {
@@ -415,7 +489,8 @@ export default function AgentConsolePage() {
   }, [threadMenuOpenId]);
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // Smooth scrolling on every streamed token stacks animations; jump instantly while streaming.
+    messagesEndRef.current?.scrollIntoView({ behavior: isTyping ? 'auto' : 'smooth' });
   };
 
   useEffect(() => {
@@ -765,6 +840,8 @@ export default function AgentConsolePage() {
       const decoder = new TextDecoder();
       let buffer = '';
       let streamText = '';
+      let tokenFlushScheduled = false;
+      let streamFinished = false;
       let metaInfo: any = {};
 
       while (true) {
@@ -807,21 +884,31 @@ export default function AgentConsolePage() {
             );
           } else if (ev.type === 'token') {
             streamText += ev.delta || '';
-            const snapshot = streamText;
-            setThreads(prev =>
-              prev.map(t =>
-                t.id === targetConvId
-                  ? {
-                      ...t,
-                      messages: t.messages.map(m => (m.id === streamMsgId ? { ...m, content: snapshot } : m)),
-                    }
-                  : t
-              )
-            );
+            // Coalesce token updates into at most one React commit per animation
+            // frame instead of one full-page re-render per token.
+            if (!tokenFlushScheduled) {
+              tokenFlushScheduled = true;
+              requestAnimationFrame(() => {
+                tokenFlushScheduled = false;
+                if (streamFinished) return; // the 'done' event already wrote the final text
+                const snapshot = streamText;
+                setThreads(prev =>
+                  prev.map(t =>
+                    t.id === targetConvId
+                      ? {
+                          ...t,
+                          messages: t.messages.map(m => (m.id === streamMsgId ? { ...m, content: snapshot } : m)),
+                        }
+                      : t
+                  )
+                );
+              });
+            }
           } else if (ev.type === 'error') {
             throw new Error(ev.error || 'Inference failed');
           } else if (ev.type === 'done') {
-            const finalContent = ev.response || streamText || 'Analysis complete.';
+            streamFinished = true;
+            const finalContent = ev.response || streamText;
             const finalId = ev.message_id || streamMsgId;
             const resolvedConvId = ev.conversation_id || targetConvId;
             if (!targetConvId && resolvedConvId) {
@@ -1382,56 +1469,12 @@ export default function AgentConsolePage() {
                   }`}>
                     {/* Render high-fidelity markdown with GitHub-flavored table & code blocks */}
                     <div className="prose prose-sm max-w-none dark:prose-invert text-[var(--text-primary)] space-y-3">
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          h1: ({ ...props }) => <h1 className="text-xl font-bold text-[var(--text-primary)] pb-1.5 border-b border-[var(--border-subtle)]" {...props} />,
-                          h2: ({ ...props }) => <h2 className="text-lg font-bold text-[var(--text-primary)] mt-4 mb-2" {...props} />,
-                          h3: ({ ...props }) => <h3 className="text-sm font-bold text-[var(--accent-primary)] uppercase tracking-wider mt-3 mb-1" {...props} />,
-                          p: ({ ...props }) => <p className="text-sm leading-relaxed text-[var(--text-primary)] mb-2.5" {...props} />,
-                          ul: ({ ...props }) => <ul className="list-disc pl-5 space-y-1 text-sm text-[var(--text-primary)]" {...props} />,
-                          ol: ({ ...props }) => <ol className="list-decimal pl-5 space-y-1 text-sm text-[var(--text-primary)]" {...props} />,
-                          li: ({ ...props }) => <li className="leading-relaxed" {...props} />,
-                          blockquote: ({ ...props }) => <blockquote className="border-l-3 border-[var(--accent-primary)] pl-3.5 py-1 text-[var(--text-secondary)] italic bg-[var(--surface-secondary)]/50 rounded-r-lg" {...props} />,
-                          table: ({ ...props }) => (
-                            <div className="overflow-x-auto my-3 rounded-xl border border-[var(--border-subtle)]">
-                              <table className="w-full text-left text-xs border-collapse" {...props} />
-                            </div>
-                          ),
-                          thead: ({ ...props }) => <thead className="bg-[var(--surface-secondary)] text-[var(--text-primary)] border-b border-[var(--border-subtle)] font-mono text-[11px]" {...props} />,
-                          th: ({ ...props }) => <th className="p-2.5 font-bold" {...props} />,
-                          td: ({ ...props }) => <td className="p-2.5 border-t border-[var(--border-subtle)] font-mono" {...props} />,
-                          code: ({ className, children, ...props }: any) => {
-                            const isBlock = Boolean(className);
-                            if (isBlock) {
-                              return (
-                                <div className="my-3 rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-secondary)]">
-                                  <div className="px-4 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)]">
-                                    <span>Code Block</span>
-                                    <button
-                                      onClick={() => handleCopy(msg.id + '-code', String(children))}
-                                      className="hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
-                                    >
-                                      {copiedId === msg.id + '-code' ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
-                                      <span>Copy</span>
-                                    </button>
-                                  </div>
-                                  <pre className="p-4 text-xs font-mono text-[var(--text-primary)] overflow-x-auto bg-transparent">
-                                    <code>{children}</code>
-                                  </pre>
-                                </div>
-                              );
-                            }
-                            return (
-                              <code className="px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-[var(--accent-primary)] font-mono text-xs font-semibold" {...props}>
-                                {children}
-                              </code>
-                            );
-                          }
-                        }}
-                      >
-                        {msg.content}
-                      </ReactMarkdown>
+                      <MarkdownMessage
+                        content={msg.content}
+                        msgId={msg.id}
+                        codeCopied={copiedId === msg.id + '-code'}
+                        onCopy={handleCopy}
+                      />
                     </div>
                   </div>
 

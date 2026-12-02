@@ -7,7 +7,7 @@ import json
 router = APIRouter()
 
 @router.get("/{job_id}")
-async def get_job_status(job_id: str, current_user: User = Depends(get_current_user)):
+def get_job_status(job_id: str, current_user: User = Depends(get_current_user)):
     db = SessionLocal()
     try:
         run = db.query(WorkflowRun).filter_by(id=job_id).first()

@@ -76,7 +76,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 @app.get("/metrics")
-async def metrics():
+def metrics():
     # Prometheus Metrics endpoint
     return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
@@ -106,6 +106,9 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    # Cache preflights: the desktop's custom X-Agentix-Token header made ~30% of
+    # all requests CORS OPTIONS round-trips.
+    max_age=600,
 )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
@@ -116,7 +119,6 @@ def root_probe():
 
 @app.get("/health", response_model=BaseResponse)
 def health_check():
-    logger.info("Health check endpoint accessed")
     return BaseResponse(
         status="success",
         message="OK",

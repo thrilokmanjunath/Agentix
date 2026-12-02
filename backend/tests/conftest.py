@@ -57,3 +57,17 @@ def override_auth(request):
     app.dependency_overrides[get_current_user] = mock_get_current_user
     yield
     app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.fixture(autouse=True)
+def reset_runtime_caches():
+    """Process-level TTL caches (Ollama model list, /ai/status) must not leak
+    mocked results between tests."""
+    from core.hardware.models import ModelRegistry
+    import core.api.v1.routes_platform as _rp
+
+    ModelRegistry.clear_ollama_list_cache()
+    _rp.invalidate_ai_status_cache()
+    yield
+    ModelRegistry.clear_ollama_list_cache()
+    _rp.invalidate_ai_status_cache()

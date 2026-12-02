@@ -75,6 +75,7 @@ class ExecutionEngine:
                     and (prov_filter == "ollama" or active_prov == "ollama")
                 ):
                     if ensure_ollama_running(wait_seconds=3.5):
+                        ModelRegistry.clear_ollama_list_cache()
                         ollama_list = ModelRegistry.get_ollama_models()
             if prov_filter in (None, "lm_studio"):
                 lm_list = ModelRegistry.get_lm_studio_models()
