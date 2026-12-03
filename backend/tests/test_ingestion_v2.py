@@ -269,3 +269,153 @@ def test_stale_sweep_respects_recent_chunk_activity(tmp_path, monkeypatch):
     os.utime(d, (old, old))  # dir mtime old, but files inside are fresh
     rd.sweep_stale_upload_sessions()
     assert os.path.isdir(d)
+
+
+@pytest.mark.parametrize("budget", [None, 64 * 1024])  # default in-memory path vs forced spill/selection
+def test_exact_profile_bounded_memory_matches_pandas(tmp_path, budget):
+    """Bounded-memory profiling must stay EXACT (no approximation): duplicates via
+    partitioned hash spill files, quartiles via order-statistic selection."""
+    import numpy as np
+    from core.engines.columnar import profile_parquet
+
+    rng = np.random.default_rng(5)
+    n = 60_000
+    df = pd.DataFrame({
+        "a": rng.integers(0, 50, n).astype("float64"),
+        "b": np.round(rng.lognormal(2, 1.2, n), 3),
+        "c": rng.choice(["x", "y", "z"], n),
+        "ties": np.where(rng.random(n) < 0.7, 1.0, rng.normal(0, 5, n)),
+    })
+    df.loc[rng.choice(n, 900, replace=False), "b"] = np.nan
+    df = pd.concat([df, df.sample(1500, random_state=1)], ignore_index=True)
+    path = tmp_path / "p.parquet"
+    df.to_parquet(path, row_group_size=7_000)
+
+    prof = profile_parquet(str(path), "p", batch_rows=7_000, memory_budget=budget)
+    exp_dups = int(df.duplicated().sum())
+    exp_out = 0
+    for col in ["a", "b", "ties"]:
+        s = df[col].dropna()
+        q1, q3 = s.quantile(0.25), s.quantile(0.75)
+        iqr = q3 - q1
+        if iqr > 0:
+            exp_out += int(((s < q1 - 1.5 * iqr) | (s > q3 + 1.5 * iqr)).sum())
+    assert prof["duplicates"] == exp_dups
+    assert prof["outliers"] == exp_out
+    assert prof["missing"] == int(df.isna().sum().sum())
+    meta = prof["full_profile"]["metadata_summary"]
+    assert meta["Approximate statistics"] is False
+    if budget:
+        assert meta["Duplicate hash partitions"] > 1
+    assert not list(tmp_path.glob("agentix-dupes-*"))  # spill files cleaned up
+
+
+def _upload_all(data: bytes, name: str):
+    r, n = _init(data, name=name)
+    uid = r.json()["upload_id"]
+    for i in range(n):
+        assert _send(uid, data, i).status_code == 200
+    return client.post("/api/v1/dataset/upload/complete", json={"upload_id": uid, "file_name": name})
+
+
+def test_pipelines_queue_and_cancel_on_bounded_worker(monkeypatch):
+    """Production mode: one pipeline at a time; a queued job can be cancelled and
+    is recorded as 'cancelled' (not failed, not silently dropped)."""
+    import threading
+    import time as _t
+    from core import jobs
+
+    monkeypatch.setenv("AGENTIX_PIPELINE_INLINE", "0")
+    gate = threading.Event()
+    jobs.submit("blocker-run", gate.wait)  # occupies the single worker slot
+    try:
+        done = _upload_all(_csv_bytes(1500), "queued.csv")
+        assert done.status_code == 200
+        job_id = done.json()["job_id"]
+        st = client.get(f"/api/v1/jobs/{job_id}").json()
+        assert st["status"] in ("started", "running") and st["progress"] < 100 and "Queued" in st["current_stage"]
+        assert client.post(f"/api/v1/jobs/{job_id}/cancel").json()["cancelled"] is True
+        gate.set()
+        for _ in range(100):
+            st = client.get(f"/api/v1/jobs/{job_id}").json()
+            if st["status"] not in ("started", "running"):
+                break
+            _t.sleep(0.1)
+        assert st["status"] == "cancelled"
+        # a following job still runs to completion on the same worker
+        nxt = _upload_all(_csv_bytes(1200), "after.csv").json()["job_id"]
+        for _ in range(300):
+            st = client.get(f"/api/v1/jobs/{nxt}").json()
+            if st["status"] not in ("started", "running"):
+                break
+            _t.sleep(0.1)
+        assert st["status"] == "completed", st.get("error")
+    finally:
+        gate.set()
+
+
+def test_cancel_inside_streaming_conversion_cleans_partial_output(tmp_path):
+    from core.engines.columnar import JobCancelled, csv_to_parquet
+
+    p = tmp_path / "c.csv"
+    p.write_bytes(_csv_bytes(20000))
+    calls = {"n": 0}
+
+    def stop():
+        calls["n"] += 1
+        return calls["n"] > 2
+
+    with pytest.raises(JobCancelled):
+        csv_to_parquet(str(p), str(tmp_path / "c.parquet"), block_size=16 * 1024, should_stop=stop)
+    assert not (tmp_path / "c.parquet").exists() and not (tmp_path / "c.parquet.partial").exists()
+
+
+def test_jsonl_streaming_matches_pandas_and_falls_back_on_nesting(tmp_path):
+    import json as _json
+    from core.engines.columnar import StreamingUnsupported, jsonl_to_parquet
+
+    rows = [{"id": i, "v": (None if i % 7 == 0 else i * 0.5), "s": f"t{i % 5}", "flag": i % 2 == 0} for i in range(5000)]
+    rows.append({"id": 5000, "v": 1, "s": "late", "flag": True})
+    p = tmp_path / "d.jsonl"
+    p.write_text("\n".join(_json.dumps(r) for r in rows) + "\n")
+    info = jsonl_to_parquet(str(p), str(tmp_path / "d.parquet"), block_size=16 * 1024)
+    a = pd.read_parquet(tmp_path / "d.parquet")
+    b = pd.read_json(p, lines=True)
+    assert a.shape == b.shape and info["rows"] == len(b)
+    assert (a["v"].fillna(-1).astype(float) == b["v"].fillna(-1).astype(float)).all()
+    nested = tmp_path / "n.jsonl"
+    nested.write_text('{"a": {"b": 1}}\n{"a": {"b": 2}}\n')
+    with pytest.raises(StreamingUnsupported):
+        jsonl_to_parquet(str(nested), str(tmp_path / "n.parquet"))
+
+
+def test_parquet_upload_streams_and_drops_pandas_index(tmp_path):
+    from core.engines.columnar import parquet_to_parquet
+
+    df = pd.DataFrame({"x": range(1000), "y": ["a"] * 1000}, index=pd.Index(range(5, 1005), name=None))
+    df.to_parquet(tmp_path / "in.parquet")
+    info = parquet_to_parquet(str(tmp_path / "in.parquet"), str(tmp_path / "out.parquet"), batch_rows=128)
+    out = pd.read_parquet(tmp_path / "out.parquet")
+    assert info["rows"] == 1000 and list(out.columns) == ["x", "y"]
+
+
+def test_exact_quartiles_converge_on_heavily_tied_columns(tmp_path):
+    """Regression (found on the 1 GB tier): a 0/1 column under the selection path
+    never converged because an over-full bucket of identical values can't be split."""
+    import numpy as np
+    from core.engines.columnar import profile_parquet
+
+    rng = np.random.default_rng(9)
+    n = 80_000
+    df = pd.DataFrame({"label": (rng.random(n) < 0.2).astype("int64"),
+                       "few": rng.choice([3.0, 7.0, 7.5], n, p=[0.6, 0.3, 0.1])})
+    df.to_parquet(tmp_path / "t.parquet", row_group_size=8_000)
+    prof = profile_parquet(str(tmp_path / "t.parquet"), "t", batch_rows=8_000, memory_budget=32 * 1024)
+    exp = 0
+    for c in df.columns:
+        s = df[c]
+        q1, q3 = s.quantile(0.25), s.quantile(0.75)
+        iqr = q3 - q1
+        if iqr > 0:
+            exp += int(((s < q1 - 1.5 * iqr) | (s > q3 + 1.5 * iqr)).sum())
+    assert prof["outliers"] == exp

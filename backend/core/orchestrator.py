@@ -22,10 +22,16 @@ class ExecutionDispatcher:
     """
     @staticmethod
     def dispatch(run_id: str, global_input: Any):
-        # We perform actual execution inline, 
-        # but in routes we wrap this in FastAPI BackgroundTasks
-        orchestrator = PipelineOrchestrator()
-        orchestrator.run_full_pipeline(run_id, global_input)
+        """Queue the pipeline on the bounded pipeline worker (core.jobs).
+
+        Returns immediately; concurrent uploads wait their turn instead of
+        running side by side and multiplying peak memory."""
+        from core import jobs
+
+        def _run():
+            PipelineOrchestrator().run_full_pipeline(run_id, global_input)
+
+        jobs.submit(run_id, _run)
 
 
 class PipelineOrchestrator:
@@ -200,7 +206,13 @@ class PipelineOrchestrator:
                     raise ValueError(f"Agent {stage.agent_name} not registered.")
                 
                 agent_instance = agent_cls()
-                
+
+                from core import jobs as _jobs
+                if _jobs.is_cancelled(run_id):
+                    self._mark_cancelled(run_id)
+                    return {"status": "cancelled", "run_id": run_id}
+                _jobs.set_progress(run_id, stage=stage.agent_name, fraction=0.0)
+
                 if stage.status == "completed":
                     if stage.output_data:
                         current_input = {**current_input, **json.loads(stage.output_data)}
@@ -222,6 +234,10 @@ class PipelineOrchestrator:
             return {"status": "success", "run_id": run_id}
             
         except PipelineException as pe:
+            from core import jobs as _jobs
+            if _jobs.is_cancelled(run_id) or "JobCancelled" in str(getattr(pe, "root_cause", "")):
+                self._mark_cancelled(run_id)
+                return {"status": "cancelled", "run_id": run_id}
             logger.error(f"Pipeline {run_id} halted explicitly: {pe.message}")
             return {"status": "failed", "run_id": run_id, "error": pe.to_dict()}
         except Exception as e:
@@ -229,6 +245,22 @@ class PipelineOrchestrator:
             return {"status": "failed", "run_id": run_id, "error": str(e)}
         finally:
             self.db.close()
+
+    def _mark_cancelled(self, run_id: str) -> None:
+        """Cancelled runs: run status 'cancelled', unfinished stages 'cancelled',
+        partial outputs of the interrupted stage removed by the converters."""
+        try:
+            self.db.rollback()
+            run = self.db.query(WorkflowRun).filter_by(id=run_id).first()
+            if run:
+                run.status = "cancelled"
+            for st in self.db.query(PipelineStage).filter_by(run_id=run_id).all():
+                if st.status != "completed":
+                    st.status = "cancelled"
+            self.db.commit()
+            logger.info(f"Pipeline {run_id} cancelled by user")
+        except Exception as exc:
+            logger.warning(f"Could not record cancellation for {run_id}: {exc}")
 
     @staticmethod
     def _engine_for_working_set(current_input: Any, fallback):

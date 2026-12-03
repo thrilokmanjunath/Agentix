@@ -6,6 +6,8 @@ import tempfile
 _TEST_DATA_DIR = tempfile.mkdtemp(prefix="agentix-tests-")
 os.environ.setdefault("AGENTIX_DATA_DIR", _TEST_DATA_DIR)
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{os.path.join(_TEST_DATA_DIR, 'agentix-test.db')}")
+# Pipelines run synchronously in tests (production uses the bounded worker in core.jobs).
+os.environ.setdefault("AGENTIX_PIPELINE_INLINE", "1")
 
 import pytest
 from core.api.main import app
@@ -15,8 +17,11 @@ from core.models.models import User
 
 
 def mock_get_current_user():
-    from core.repositories.database import SessionLocal, init_db
-    init_db()
+    # Ensure tables exist (some suites drop/recreate them). Deliberately NOT
+    # init_db(): its startup reapers would mark in-flight queued pipelines as
+    # orphaned on every request, which never happens in a real process.
+    from core.repositories.database import Base, SessionLocal, engine
+    Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         user = db.query(User).filter_by(id="test-user-id").first()

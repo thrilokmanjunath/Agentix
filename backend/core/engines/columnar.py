@@ -40,6 +40,29 @@ PANDAS_NA_VALUES = [
 DEFAULT_BLOCK_BYTES = 4 * 1024 * 1024
 
 
+
+_MAX_ROW_GROUP_BYTES = 256 * 1024 * 1024
+
+
+def iter_parquet_batches(pf: pq.ParquetFile, batch_size: int = 131_072, columns: Optional[List[str]] = None):
+    """Bounded-memory Parquet scan.
+
+    ``ParquetFile.iter_batches`` with threads reads ahead aggressively (measured:
+    ~390 MB of Arrow buffers held while scanning a 1 GB file). Reading one row
+    group at a time holds ~11 MB at the same throughput. Files whose row groups
+    are themselves huge fall back to a single-threaded batch reader."""
+    md = pf.metadata
+    huge = any(md.row_group(i).total_byte_size > _MAX_ROW_GROUP_BYTES for i in range(md.num_row_groups))
+    if huge:
+        yield from pf.iter_batches(batch_size=batch_size, columns=columns, use_threads=False)
+        return
+    for i in range(md.num_row_groups):
+        tbl = pf.read_row_group(i, columns=columns)
+        for b in tbl.to_batches(max_chunksize=batch_size):
+            yield b
+        del tbl
+
+
 def ml_max_rows() -> int:
     """Rows used for cleaning / feature engineering / AutoML on large datasets."""
     try:
@@ -57,7 +80,10 @@ def ml_n_jobs() -> int:
             return max(1, int(env))
         except ValueError:
             pass
-    return max(1, (os.cpu_count() or 2) - 2)
+    # Leave headroom for the UI, Ollama and the OS, and keep fanless laptops
+    # (e.g. MacBook Air) out of sustained thermal throttling: 10 cores -> 6.
+    n = os.cpu_count() or 2
+    return max(1, min(n - 2, n // 2 + 1))
 
 
 def clean_column_names(names: Iterable[Any]) -> List[str]:
@@ -79,6 +105,10 @@ def clean_column_names(names: Iterable[Any]) -> List[str]:
 
 def _is_temporal(t: pa.DataType) -> bool:
     return pa.types.is_timestamp(t) or pa.types.is_date(t) or pa.types.is_time(t)
+
+
+class JobCancelled(Exception):
+    """Raised inside long-running conversions when the user cancels the job."""
 
 
 class ShortRowsDetected(Exception):
@@ -104,6 +134,8 @@ def csv_to_parquet(
     encoding: str = "utf-8",
     block_size: int = DEFAULT_BLOCK_BYTES,
     max_type_retries: int = 64,
+    should_stop=None,
+    on_progress=None,
 ) -> Dict[str, Any]:
     """Stream a delimited text file into Parquet with bounded memory.
 
@@ -126,9 +158,11 @@ def csv_to_parquet(
         writer: Optional[pq.ParquetWriter] = None
         names: Optional[List[str]] = None
         reader = None
+        fh = open(src, "rb")
+        total_bytes = max(1, os.path.getsize(src))
         try:
             reader = pacsv.open_csv(
-                src,
+                fh,
                 read_options=pacsv.ReadOptions(block_size=block_size, encoding=enc),
                 parse_options=pacsv.ParseOptions(
                     delimiter=delimiter, newlines_in_values=True, invalid_row_handler=invalid
@@ -150,9 +184,16 @@ def csv_to_parquet(
             out_schema = pa.schema([pa.field(n, f.type) for n, f in zip(names, schema)])
             writer = pq.ParquetWriter(tmp, out_schema, compression="snappy")
             for batch in reader:
+                if should_stop is not None and should_stop():
+                    raise JobCancelled("cancelled during CSV conversion")
                 tbl = pa.Table.from_batches([batch]).rename_columns(names)
                 writer.write_table(tbl)
                 rows += tbl.num_rows
+                if on_progress is not None:
+                    try:  # reader reads ahead, so this is an upper bound (<= ~40 blocks ahead)
+                        on_progress(min(1.0, fh.tell() / total_bytes), rows)
+                    except (OSError, ValueError):
+                        pass
             writer.close()
             writer = None
             binary_cols = [f.name for f in schema if pa.types.is_binary(f.type) or pa.types.is_large_binary(f.type)]
@@ -211,12 +252,141 @@ def csv_to_parquet(
         finally:
             if writer is not None:
                 writer.close()
+            try:
+                fh.close()
+            except Exception:
+                pass
             if os.path.exists(tmp):
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
     raise RuntimeError("CSV conversion did not converge")
+
+
+JSONL_STREAM_MIN_BYTES = 200 * 1024 * 1024
+
+
+class StreamingUnsupported(Exception):
+    """The file needs the pandas loader for exact semantics (e.g. nested objects)."""
+
+
+def jsonl_to_parquet(src: str, dest: str, block_size: int = DEFAULT_BLOCK_BYTES, should_stop=None,
+                     on_progress=None, max_type_retries: int = 64) -> Dict[str, Any]:
+    """Stream flat JSON Lines into Parquet with bounded memory.
+
+    Used for large files only (see JSONL_STREAM_MIN_BYTES); smaller files keep
+    the pandas loader so their behaviour is unchanged. Nested objects/arrays or
+    schema drift the streaming reader cannot express raise StreamingUnsupported
+    and the caller falls back to the pandas path."""
+    import pyarrow.json as pajson
+
+    forced: Dict[str, pa.DataType] = {}
+    for attempt in range(max_type_retries + 1):
+        tmp = dest + ".partial"
+        writer = None
+        rows = 0
+        fh = open(src, "rb")
+        total_bytes = max(1, os.path.getsize(src))
+        try:
+            reader = pajson.open_json(
+                fh,
+                read_options=pajson.ReadOptions(block_size=block_size),
+                parse_options=pajson.ParseOptions(
+                    explicit_schema=pa.schema(list(forced.items())) if forced else None,
+                    newlines_in_values=False,
+                ),
+            )
+            schema = reader.schema
+            if any(pa.types.is_struct(f.type) or pa.types.is_list(f.type) or pa.types.is_large_list(f.type) for f in schema):
+                raise StreamingUnsupported("nested JSON values")
+            temporal = [f.name for f in schema if _is_temporal(f.type) and f.name not in forced]
+            if temporal:
+                for n in temporal:
+                    forced[n] = pa.string()
+                continue
+            names = clean_column_names(schema.names)
+            writer = pq.ParquetWriter(tmp, pa.schema([pa.field(n, f.type) for n, f in zip(names, schema)]), compression="snappy")
+            for batch in reader:
+                if should_stop is not None and should_stop():
+                    raise JobCancelled("cancelled during JSONL conversion")
+                if batch.schema.names != schema.names:
+                    raise StreamingUnsupported("fields vary between records")
+                writer.write_table(pa.Table.from_batches([batch]).rename_columns(names))
+                rows += batch.num_rows
+                if on_progress is not None:
+                    try:
+                        on_progress(min(1.0, fh.tell() / total_bytes), rows)
+                    except (OSError, ValueError):
+                        pass
+            writer.close()
+            writer = None
+            os.replace(tmp, dest)
+            return {"rows": rows, "cols": len(names), "widened_columns": {k: str(v) for k, v in forced.items()},
+                    "engine": "arrow-streaming-jsonl"}
+        except pa.ArrowInvalid as exc:
+            msg = str(exc)
+            import re as _re
+
+            m = _re.search(r"Column\(/([^)/]+)\) changed from (\w+) to (\w+)", msg)
+            if not m or attempt >= max_type_retries:
+                raise StreamingUnsupported(msg) from exc
+            col, kinds = m.group(1), {m.group(2), m.group(3)}
+            # null->number or number->number: float64 (what pandas yields);
+            # anything involving strings/booleans: text.
+            nxt = pa.float64() if kinds <= {"null", "number"} else pa.string()
+            if forced.get(col) == nxt:
+                nxt = pa.string()
+            if forced.get(col) == pa.string():
+                raise StreamingUnsupported(msg) from exc
+            forced[col] = nxt
+        finally:
+            if writer is not None:
+                writer.close()
+            fh.close()
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+    raise StreamingUnsupported("JSONL conversion did not converge")
+
+
+def parquet_to_parquet(src: str, dest: str, batch_rows: int = 131_072, should_stop=None, on_progress=None) -> Dict[str, Any]:
+    """Re-write an uploaded Parquet batch by batch with sanitized headers
+    (pandas index columns dropped, as pandas would turn them into the index)."""
+    pf = pq.ParquetFile(src)
+    keep = [n for n in pf.schema_arrow.names if not str(n).startswith("__index_level_")]
+    names = clean_column_names(keep)
+    tmp = dest + ".partial"
+    total = max(1, pf.metadata.num_rows)
+    writer = None
+    rows = 0
+    try:
+        for batch in iter_parquet_batches(pf, batch_rows, keep):
+            if should_stop is not None and should_stop():
+                raise JobCancelled("cancelled during Parquet ingestion")
+            t = pa.Table.from_batches([batch]).rename_columns(names)
+            if writer is None:
+                writer = pq.ParquetWriter(tmp, t.schema, compression="snappy")
+            writer.write_table(t)
+            rows += t.num_rows
+            if on_progress is not None:
+                on_progress(rows / total, rows)
+        if writer is None:
+            writer = pq.ParquetWriter(tmp, pf.schema_arrow.empty_table().select(keep).rename_columns(names).schema)
+        writer.close()
+        writer = None
+        os.replace(tmp, dest)
+        return {"rows": rows, "cols": len(names), "engine": "arrow-streaming-parquet"}
+    finally:
+        if writer is not None:
+            writer.close()
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def parquet_shape(path: str) -> Tuple[int, int]:
@@ -237,7 +407,7 @@ def sample_parquet(src: str, dest: str, max_rows: int, seed: int = 42, batch_row
     writer = pq.ParquetWriter(tmp, pf.schema_arrow, compression="snappy")
     kept = 0
     try:
-        for batch in pf.iter_batches(batch_size=batch_rows):
+        for batch in iter_parquet_batches(pf, batch_rows):
             mask = rng.random(batch.num_rows) < p
             if mask.any():
                 t = pa.Table.from_batches([batch]).filter(pa.array(mask))
@@ -273,45 +443,227 @@ def _hash_frame(batch: pa.RecordBatch):
     return pd.util.hash_pandas_object(frame, index=False).to_numpy()
 
 
-def profile_parquet(path: str, dataset_name: str, batch_rows: int = 131_072) -> Dict[str, Any]:
-    """Single-pass profile equivalent to the pandas ProfilingAgent output.
+def profile_memory_budget_bytes() -> int:
+    """Working-memory budget for exact profiling (AGENTIX_PROFILE_MEM_MB, default 256)."""
+    try:
+        return max(16, int(os.getenv("AGENTIX_PROFILE_MEM_MB", "256"))) * 1024 * 1024
+    except ValueError:
+        return 256 * 1024 * 1024
 
-    Memory: one batch + 8 bytes/row of hashes (exact duplicate count) + one
-    numeric column at a time for quantiles (Arrow compute, GIL released)."""
+
+def _column_batches(pf: pq.ParquetFile, col: str, batch_rows: int):
+    """Finite float64 values of one column, batch by batch (nulls and NaN removed)."""
+    for b in iter_parquet_batches(pf, batch_rows, [col]):
+        arr = b.column(0)
+        if arr.null_count:
+            arr = pc.drop_null(arr)
+        v = arr.to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+        if v.size and np.isnan(v).any():
+            v = v[~np.isnan(v)]
+        if v.size:
+            yield v
+
+
+def _order_statistics(pf: pq.ParquetFile, col: str, ks: List[int], budget_values: int, batch_rows: int,
+                      lo: float, hi: float, bins: int = 65536) -> Dict[int, float]:
+    """Exact k-th smallest values (0-based) of a column without holding it in memory.
+
+    Histogram refinement: bucket counts over [lo, hi] locate the bucket holding
+    each rank; values of that bucket are collected (bounded by budget_values)
+    and sorted. Over-full buckets are refined recursively. Exact, O(passes * N)."""
+    out: Dict[int, float] = {}
+    pending = sorted(set(ks))
+    ranges = [(lo, hi, 0, pending)]  # (range_lo, range_hi, rank_offset, ranks)
+    for _ in range(64):
+        if not ranges:
+            break
+        next_ranges = []
+        for rlo, rhi, offset, rks in ranges:
+            if rlo == rhi:
+                for k in rks:
+                    out[k] = rlo
+                continue
+            edges = np.linspace(rlo, rhi, bins + 1)
+            counts = np.zeros(bins, dtype=np.int64)
+            below = 0
+            for v in _column_batches(pf, col, batch_rows):
+                below += int(np.count_nonzero(v < rlo))
+                inside = v[(v >= rlo) & (v <= rhi)]
+                if inside.size:
+                    counts += np.histogram(inside, bins=edges)[0]
+            cum = np.cumsum(counts)
+            # group requested ranks by bucket
+            by_bucket: Dict[int, List[int]] = {}
+            for k in rks:
+                local = k - below
+                b_idx = int(np.searchsorted(cum, local, side="right"))
+                b_idx = min(b_idx, bins - 1)
+                by_bucket.setdefault(b_idx, []).append(k)
+            for b_idx, bks in by_bucket.items():
+                b_lo, b_hi = edges[b_idx], edges[b_idx + 1]
+                start = below + (int(cum[b_idx - 1]) if b_idx > 0 else 0)
+                n_in = int(counts[b_idx])
+                if n_in <= budget_values:
+                    last = b_idx == bins - 1
+                    parts = []
+                    for v in _column_batches(pf, col, batch_rows):
+                        m = (v >= b_lo) & ((v <= b_hi) if last else (v < b_hi))
+                        if m.any():
+                            parts.append(v[m])
+                    vals = np.sort(np.concatenate(parts)) if parts else np.empty(0)
+                    for k in bks:
+                        out[k] = float(vals[k - start])
+                else:
+                    # Over-full bucket: tighten to the values actually present.
+                    # Heavy ties (e.g. a 0/1 label) collapse to bmin == bmax,
+                    # which answers every rank in the bucket at once.
+                    last = b_idx == bins - 1
+                    bmin, bmax = np.inf, -np.inf
+                    for v in _column_batches(pf, col, batch_rows):
+                        m = (v >= b_lo) & ((v <= b_hi) if last else (v < b_hi))
+                        if m.any():
+                            sel = v[m]
+                            bmin = min(bmin, float(sel.min()))
+                            bmax = max(bmax, float(sel.max()))
+                    if bmin == bmax:
+                        for k in bks:
+                            out[k] = bmin
+                    else:
+                        next_ranges.append((bmin, bmax, start, bks))
+        ranges = [(a, b, 0, ks_) for a, b, _, ks_ in next_ranges]
+    if len(out) != len(pending):
+        raise RuntimeError(f"order statistic selection did not converge for column {col}")
+    return out
+
+
+def _exact_iqr_outliers(pf: pq.ParquetFile, col: str, budget: int, batch_rows: int) -> int:
+    """IQR outlier count identical to pandas ``Series.quantile`` (linear) + bounds."""
+    n = 0
+    vmin, vmax = np.inf, -np.inf
+    for v in _column_batches(pf, col, batch_rows):
+        n += v.size
+        vmin = min(vmin, float(v.min()))
+        vmax = max(vmax, float(v.max()))
+    if n < 4:
+        return 0
+    budget_values = max(1024, budget // 8)
+
+    def quantile(q: float, stats: Dict[int, float]) -> float:
+        h = (n - 1) * q
+        f = int(np.floor(h))
+        c = min(f + 1, n - 1)
+        return stats[f] + (h - f) * (stats[c] - stats[f])
+
+    ranks = []
+    for q in (0.25, 0.75):
+        h = (n - 1) * q
+        ranks += [int(np.floor(h)), min(int(np.floor(h)) + 1, n - 1)]
+    if n <= budget_values:
+        vals = np.empty(n, dtype=np.float64)
+        pos = 0
+        for v in _column_batches(pf, col, batch_rows):
+            vals[pos:pos + v.size] = v
+            pos += v.size
+        vals.sort()  # in place
+        stats = {k: float(vals[k]) for k in ranks}
+        del vals
+    else:
+        stats = _order_statistics(pf, col, ranks, budget_values, batch_rows, vmin, vmax)
+    q1, q3 = quantile(0.25, stats), quantile(0.75, stats)
+    iqr = q3 - q1
+    if iqr <= 0:
+        return 0
+    lo_b, hi_b = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+    return int(sum(int(np.count_nonzero((v < lo_b) | (v > hi_b))) for v in _column_batches(pf, col, batch_rows)))
+
+
+def _exact_duplicate_count(pf: pq.ParquetFile, batch_rows: int, budget: int, workdir: str,
+                           on_batch=None) -> Tuple[int, Dict[str, int], int, int, int]:
+    """Exact duplicate-row count with bounded memory.
+
+    64-bit row hashes are partitioned by their top bits into 2^b spill files so
+    each partition fits the budget; partitions are then sorted independently.
+    Memory O(budget) instead of O(8 B x rows); disk 8 B/row, removed afterwards."""
+    names = pf.schema_arrow.names
+    total = pf.metadata.num_rows
+    nulls = {n: 0 for n in names}
+    rows = 0
+    mem_bytes = 0
+    parts_needed = max(1, -(-(total * 8) // budget))
+    bits = max(0, int(np.ceil(np.log2(parts_needed))))
+    k = 1 << bits
+    import tempfile
+
+    spill_dir = tempfile.mkdtemp(prefix="agentix-dupes-", dir=workdir) if k > 1 else None
+    files = [open(os.path.join(spill_dir, f"p{i}.u64"), "wb") for i in range(k)] if k > 1 else []
+    in_mem = np.empty(total, dtype=np.uint64) if k == 1 else None
+    try:
+        for batch in iter_parquet_batches(pf, batch_rows):
+            n = batch.num_rows
+            mem_bytes += batch.nbytes
+            for i, name in enumerate(names):
+                nulls[name] += batch.column(i).null_count
+            h = _hash_frame(batch).astype(np.uint64, copy=False)
+            if k == 1:
+                in_mem[rows:rows + n] = h
+            else:
+                part = (h >> np.uint64(64 - bits)).astype(np.int64)
+                order = np.argsort(part, kind="stable")
+                hs, ps = h[order], part[order]
+                bounds = np.searchsorted(ps, np.arange(k + 1))
+                for i in range(k):
+                    if bounds[i + 1] > bounds[i]:
+                        hs[bounds[i]:bounds[i + 1]].tofile(files[i])
+            rows += n
+            if on_batch:
+                on_batch(rows, total)
+        dups = 0
+        if k == 1:
+            arr = in_mem[:rows]
+            arr.sort()
+            dups = int(rows - (1 + np.count_nonzero(arr[1:] != arr[:-1]))) if rows else 0
+        else:
+            for f in files:
+                f.close()
+            for i in range(k):
+                arr = np.fromfile(os.path.join(spill_dir, f"p{i}.u64"), dtype=np.uint64)
+                if arr.size:
+                    arr.sort()
+                    dups += int(arr.size - (1 + np.count_nonzero(arr[1:] != arr[:-1])))
+                del arr
+        return dups, nulls, rows, mem_bytes, k
+    finally:
+        for f in files:
+            try:
+                f.close()
+            except Exception:
+                pass
+        if spill_dir:
+            import shutil
+
+            shutil.rmtree(spill_dir, ignore_errors=True)
+
+
+def profile_parquet(path: str, dataset_name: str, batch_rows: int = 131_072,
+                    memory_budget: Optional[int] = None) -> Dict[str, Any]:
+    """Exact profile equivalent to the pandas ProfilingAgent output, in bounded memory.
+
+    * nulls / rows: one streaming pass;
+    * duplicates: exact, hash partitions spilled to disk when 8 B/row exceeds the budget;
+    * IQR outliers: exact linear-interpolated quartiles via order-statistic
+      selection over column batches (never the whole column above the budget).
+    All statistics are exact (up to 64-bit row-hash collisions, p ~ N^2/2^65)."""
+    budget = memory_budget or profile_memory_budget_bytes()
     pf = pq.ParquetFile(path)
     schema = pf.schema_arrow
     names = schema.names
-    total = pf.metadata.num_rows
-    nulls = {n: 0 for n in names}
-    hashes = np.empty(total, dtype=np.uint64)
-    rows = 0
-    mem_bytes = 0
-    for batch in pf.iter_batches(batch_size=batch_rows):
-        n = batch.num_rows
-        mem_bytes += batch.nbytes
-        for i, name in enumerate(names):
-            nulls[name] += batch.column(i).null_count
-        hashes[rows:rows + n] = _hash_frame(batch)
-        rows += n
-    hashes = hashes[:rows]
-    hashes.sort(kind="stable" if rows < 1_000_000 else "quicksort")  # in place
-    duplicates = int(rows - (1 + np.count_nonzero(hashes[1:] != hashes[:-1]))) if rows else 0
-    del hashes
+    workdir = os.path.dirname(os.path.abspath(path))
+    duplicates, nulls, rows, mem_bytes, partitions = _exact_duplicate_count(pf, batch_rows, budget, workdir)
 
     numeric_cols = [f.name for f in schema if _is_numeric(f.type)]
     outliers = 0
-    for col in numeric_cols:  # one column in memory at a time
-        arr = pf.read(columns=[col]).column(0)
-        if pa.types.is_floating(arr.type):
-            arr = pc.filter(arr, pc.invert(pc.is_nan(arr)))
-        arr = pc.drop_null(arr)
-        if len(arr) >= 4:
-            q1, q3 = pc.quantile(arr, q=[0.25, 0.75], interpolation="linear").to_pylist()
-            iqr = q3 - q1
-            if iqr > 0:
-                lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
-                outliers += int(pc.sum(pc.or_(pc.less(arr, lo), pc.greater(arr, hi)).cast(pa.int64())).as_py() or 0)
-        del arr
+    for col in numeric_cols:
+        outliers += _exact_iqr_outliers(pf, col, budget, batch_rows)
 
     dtypes = _pandas_dtype_names(schema)
     missing = int(sum(nulls.values()))
@@ -329,7 +681,9 @@ def profile_parquet(path: str, dataset_name: str, batch_rows: int = 131_072) -> 
             "Outlier count": outliers,
             "Numeric columns": numeric_cols,
             "Categorical columns": categorical,
-            "Profiling engine": "arrow-streaming",
+            "Profiling engine": "arrow-streaming-exact",
+            "Approximate statistics": False,
+            "Duplicate hash partitions": partitions,
         },
     }
     return {

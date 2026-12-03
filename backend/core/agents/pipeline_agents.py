@@ -7,6 +7,8 @@ from pydantic import BaseModel
 from core.agents.base import BaseAgent
 from core.services.data_service import data_service
 from core.engines.base import ProcessingEngine
+import logging
+logger = logging.getLogger("agentix_v2")
 from sklearn.linear_model import SGDClassifier, SGDRegressor
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, mean_squared_error, r2_score
@@ -32,6 +34,19 @@ class UploadAgent(BaseAgent[PipelineInput, PipelineOutput]):
             raise FileNotFoundError(f"File not found: {validated_data.file_path}")
         return PipelineOutput(status="success", message="Uploaded successfully", result={"file_path": validated_data.file_path})
         
+    @staticmethod
+    def _try_stream_jsonl(file_path: str, parquet_path: str, ingest: Dict[str, Any]) -> bool:
+        from core import jobs
+        from core.engines.columnar import StreamingUnsupported, jsonl_to_parquet
+
+        try:
+            ingest.update(jsonl_to_parquet(file_path, parquet_path, should_stop=jobs.is_cancelled,
+                                           on_progress=jobs.stage_progress_callback("ParserAgent")))
+            return True
+        except StreamingUnsupported as exc:
+            logger.info(f"[ParserAgent] JSONL needs the pandas loader ({exc}); falling back")
+            return False
+
     def cleanup(self) -> None:
         pass
         
@@ -44,7 +59,18 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
         return PipelineInput(**data) if isinstance(data, dict) else data
         
     def execute(self, validated_data: PipelineInput, engine: ProcessingEngine) -> PipelineOutput:
-        from core.engines.columnar import ShortRowsDetected, csv_to_parquet, ml_max_rows, parquet_shape, sample_parquet
+        from core import jobs
+        from core.engines.columnar import (
+            JSONL_STREAM_MIN_BYTES,
+            ShortRowsDetected,
+            StreamingUnsupported,
+            csv_to_parquet,
+            jsonl_to_parquet,
+            ml_max_rows,
+            parquet_shape,
+            parquet_to_parquet,
+            sample_parquet,
+        )
         from core.engines.format_detector import DatasetFormat, FormatDetector
 
         file_path = validated_data.file_path
@@ -56,7 +82,10 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
             # Streaming Arrow conversion: bounded memory regardless of file size.
             delimiter = meta.delimiter or ("," if meta.format == DatasetFormat.CSV else "\t")
             try:
-                ingest = csv_to_parquet(file_path, parquet_path, delimiter=delimiter, encoding=meta.encoding or "utf-8")
+                ingest = csv_to_parquet(
+                    file_path, parquet_path, delimiter=delimiter, encoding=meta.encoding or "utf-8",
+                    should_stop=jobs.is_cancelled, on_progress=jobs.stage_progress_callback("ParserAgent"),
+                )
                 ingest["engine"] = "arrow-streaming"
             except ShortRowsDetected:
                 # Rows with missing trailing fields: pandas pads them with NaN.
@@ -65,8 +94,16 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
                 engine.save_dataset(data_obj, parquet_path)
                 del data_obj
                 ingest = {"engine": f"{type(engine).__name__} (short-row fallback)"}
+        elif meta.format == DatasetFormat.PARQUET:
+            ingest = parquet_to_parquet(
+                file_path, parquet_path, should_stop=jobs.is_cancelled,
+                on_progress=jobs.stage_progress_callback("ParserAgent"),
+            )
+        elif (meta.format == DatasetFormat.JSONL or getattr(meta, "json_subtype", None) == "lines") and \
+                os.path.getsize(file_path) >= JSONL_STREAM_MIN_BYTES and self._try_stream_jsonl(file_path, parquet_path, ingest):
+            pass
         else:
-            # JSON/XLSX/Parquet keep the format-specific loaders.
+            # JSON arrays / XLSX / small JSONL keep the format-specific loaders.
             data_obj = engine.load_dataset(file_path)
             engine.save_dataset(data_obj, parquet_path)
             del data_obj

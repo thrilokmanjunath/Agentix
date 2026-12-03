@@ -380,6 +380,14 @@ def main():
 
     @app.on_event("shutdown")
     async def on_shutdown():
+        # Stop pipeline workers at their next batch boundary so quitting the app
+        # never waits for (or is SIGKILLed during) a multi-GB ingestion. The
+        # interrupted run is recorded 'cancelled'/'failed' and can be re-run.
+        try:
+            from core import jobs
+            jobs.shutdown(wait_seconds=2.0)
+        except Exception:
+            pass
         checkpoint_wal()
 
     # Wrap with pure ASGI desktop token gate (supports HTTP, WebSockets, and CORS-safe 403)
