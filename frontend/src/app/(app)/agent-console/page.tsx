@@ -808,6 +808,9 @@ export default function AgentConsolePage() {
     const controller = new AbortController();
     streamAbortRef.current = controller;
 
+    let streamText = '';
+    let tokenFlushScheduled = false;
+    let streamFinished = false;
     try {
       const res = await backendFetch('/api/v1/platform/chat/stream', {
         method: 'POST',
@@ -839,9 +842,6 @@ export default function AgentConsolePage() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
-      let streamText = '';
-      let tokenFlushScheduled = false;
-      let streamFinished = false;
       let metaInfo: any = {};
 
       while (true) {
@@ -946,7 +946,9 @@ export default function AgentConsolePage() {
         if (done) break;
       }
     } catch (error: any) {
+      streamFinished = true; // cancel any pending animation-frame token flush
       if (error?.name === 'AbortError') {
+        const partial = streamText;
         setThreads(prev =>
           prev.map(t =>
             t.id === targetConvId
@@ -954,7 +956,7 @@ export default function AgentConsolePage() {
                   ...t,
                   messages: t.messages.map(m =>
                     m.id === streamMsgId
-                      ? { ...m, content: m.content ? `${m.content}\n\n*[Generation stopped]*` : '*[Generation stopped]*' }
+                      ? { ...m, content: (partial || m.content) ? `${partial || m.content}\n\n*[Generation stopped]*` : '*[Generation stopped]*' }
                       : m
                   ),
                 }

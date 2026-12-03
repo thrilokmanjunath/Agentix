@@ -162,6 +162,10 @@ def revoke_user_sessions(db: Session, user_id: str, keep_session_id: Optional[st
     if keep_session_id:
         q = q.filter(UserSession.id != keep_session_id)
     n = q.update({"revoked": True}, synchronize_session=False)
+    # Also invalidate sessionless tokens (web federation / issued pre-upgrade).
+    db.query(User).filter(User.id == user_id).update(
+        {"tokens_valid_after": datetime.now(timezone.utc).replace(tzinfo=None)}, synchronize_session=False
+    )
     db.commit()
     return n
 
@@ -313,8 +317,7 @@ def change_password(
 @router.post("/logout")
 def logout_session(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Revoke active server-side session records for the authenticated user."""
-    db.query(UserSession).filter(UserSession.user_id == current_user.id, UserSession.revoked == False).update({"revoked": True})
-    db.commit()
+    revoke_user_sessions(db, current_user.id)
     return {"success": True}
 
 @router.get("/me")

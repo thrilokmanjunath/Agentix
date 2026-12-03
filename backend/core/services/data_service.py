@@ -112,6 +112,8 @@ class DataService:
             raw = (dataset.filepath or "") + ".parquet"
             if dataset.filepath and os.path.exists(raw):
                 result["raw_parquet_path"] = raw
+            if (dataset.parquet_path or "").endswith(".mlsample.parquet") or ".mlsample.parquet." in (dataset.parquet_path or ""):
+                result["ml_sample"] = {"sampled": True, "source_rows": dataset.rows}
             if dataset.target_column:
                 result["target_column"] = dataset.target_column
             if dataset.problem_type:

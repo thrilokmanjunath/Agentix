@@ -82,7 +82,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None, s
         expire = datetime.utcnow() + expires_delta
     else:
         expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
+    to_encode.update({"exp": expire, "iat": datetime.utcnow()})
     
     # Enrich with role permissions and tenant metadata if role is provided
     role = to_encode.get("role")
@@ -184,6 +184,14 @@ def get_current_user(token: Optional[str] = Depends(oauth2_scheme), db: Session 
             or sess.revoked
             or (sess.expires_at is not None and sess.expires_at < _utc_naive_now())
         ):
+            raise credentials_exception
+
+    if not session_id and getattr(user, "tokens_valid_after", None):
+        issued = payload.get("iat")
+        if issued is None and payload.get("exp") is not None:
+            issued = float(payload["exp"]) - ACCESS_TOKEN_EXPIRE_MINUTES * 60  # conservative estimate
+        cutoff = int(user.tokens_valid_after.replace(tzinfo=timezone.utc).timestamp())  # iat has 1 s resolution
+        if issued is None or float(issued) < cutoff:
             raise credentials_exception
 
     if not user.is_active:

@@ -122,12 +122,20 @@ def validate_csv_content(file_path: str):
         raise ValueError(str(e))
 
 def _session_dir(upload_id: str) -> str:
-    if not upload_id or ".." in upload_id or "/" in upload_id or "\\" in upload_id:
+    """Resolve an upload session directory. Upload ids are server-issued UUIDs;
+    anything else is rejected, and the result must be a strict child of the
+    upload root (never the root itself)."""
+    try:
+        canonical = str(uuid.UUID(str(upload_id)))
+    except (ValueError, AttributeError, TypeError):
         raise HTTPException(status_code=400, detail="Invalid upload ID.")
-    d = os.path.join(TEMP_UPLOAD_DIR, upload_id)
-    if not os.path.isdir(d) or not is_safe_subpath(Path(TEMP_UPLOAD_DIR), Path(d)):
+    if canonical != str(upload_id).lower():
+        raise HTTPException(status_code=400, detail="Invalid upload ID.")
+    root = Path(TEMP_UPLOAD_DIR).resolve()
+    d = (root / canonical).resolve()
+    if d.parent != root or not d.is_dir():
         raise HTTPException(status_code=404, detail="Upload session not found.")
-    return d
+    return str(d)
 
 
 def _load_session(session_dir: str) -> Optional[dict]:
@@ -169,7 +177,12 @@ def sweep_stale_upload_sessions(now: Optional[float] = None) -> int:
         if not os.path.isdir(d):
             continue
         try:
-            if now - os.path.getmtime(d) > UPLOAD_SESSION_TTL_S:
+            try:
+                uuid.UUID(name)
+            except ValueError:
+                continue  # only server-issued session dirs are ever swept
+            newest = max([os.path.getmtime(d)] + [os.path.getmtime(os.path.join(d, f)) for f in os.listdir(d)])
+            if now - newest > UPLOAD_SESSION_TTL_S:
                 shutil.rmtree(d, ignore_errors=True)
                 removed += 1
         except OSError:
@@ -300,13 +313,10 @@ def upload_complete(
     current_user: User = Depends(get_current_user),
 ):
     user_id = current_user.id
-    
-    if ".." in req.upload_id or "/" in req.upload_id:
-        raise HTTPException(status_code=400, detail="Invalid upload ID.")
-        
-    upload_dir = os.path.join(TEMP_UPLOAD_DIR, req.upload_id)
-    if not os.path.exists(upload_dir):
-        raise HTTPException(status_code=400, detail="Upload session not found.")
+    # Strict validation BEFORE any filesystem operation: "", "." or an absolute
+    # Windows path previously resolved to the shared upload root (or outside
+    # it) and the cleanup rmtree below would delete it.
+    upload_dir = _session_dir(req.upload_id)
         
     safe_file_name = sanitize_filename(req.file_name)
     unique_dataset_name = f"{req.upload_id}_{safe_file_name}"
@@ -555,7 +565,14 @@ def delete_dataset_endpoint(dataset_name: str, current_user: User = Depends(get_
         if not ds:
             raise HTTPException(status_code=404, detail="Dataset not found")
 
-        for p_str in [ds.filepath, ds.parquet_path, getattr(ds, "model_artifact_path", None)]:
+        derived = []
+        if ds.filepath:
+            # raw file and every artifact derived from it (.parquet, .mlsample,
+            # .cleaned, .fe ...) share the raw path as prefix
+            base = Path(ds.filepath)
+            if base.parent.exists():
+                derived = [str(f) for f in base.parent.glob(base.name + ".*") if f.is_file()]
+        for p_str in [ds.filepath, ds.parquet_path, getattr(ds, "model_artifact_path", None), *derived]:
             if not p_str:
                 continue
             p = Path(p_str).resolve()

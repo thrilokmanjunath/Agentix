@@ -261,7 +261,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     : session?.user?.name || '';
   const userDisplayEmail = userProfile?.email || session?.user?.email || '';
   const userDisplayRole = (userProfile?.role || (session?.user as any)?.role || 'USER').toUpperCase();
-  const isAdmin = userDisplayRole === 'ADMIN';
+  // owner (local first-run account) has every admin capability
+  const isAdmin = userDisplayRole === 'ADMIN' || userDisplayRole === 'OWNER';
 
   const userInitials = initialsFrom(userFullName, userDisplayEmail);
 

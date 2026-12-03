@@ -497,6 +497,7 @@ def _ollama_http() -> requests.Session:
 
 OLLAMA_KEEP_ALIVE = os.getenv("AGENTIX_OLLAMA_KEEP_ALIVE", "30m")
 OLLAMA_MAX_CTX = int(os.getenv("AGENTIX_OLLAMA_MAX_CTX", "16384"))
+_OLLAMA_CTX_BY_MODEL: Dict[str, int] = {}
 
 
 def _ollama_options(messages_or_prompt: Any, model: str) -> Dict[str, Any]:
@@ -508,22 +509,30 @@ def _ollama_options(messages_or_prompt: Any, model: str) -> Dict[str, Any]:
         chars = sum(len(str(m.get("content", ""))) for m in messages_or_prompt)
     else:
         chars = len(str(messages_or_prompt or ""))
-    est_tokens = int(chars / 3.5) + 1024  # prompt + room for the answer
+    est_tokens = int(chars / 3.5) + 1024
     extra: Dict[str, Any] = {"keep_alive": OLLAMA_KEEP_ALIVE}
-    if est_tokens > 4096:
-        ctx = 4096
+    model_max = 0
+    try:
+        from core.hardware.models import _OLLAMA_SHOW_CACHE
+
+        key = f"{settings.OLLAMA_BASE_URL.rstrip('/')}::{model}"
+        info = (_OLLAMA_SHOW_CACHE.get(key) or (0, {}))[1]
+        model_max = int(info.get("context_length") or 0)
+    except Exception:
+        pass
+    # Sticky, grow-only context per model: Ollama reloads a model whenever
+    # num_ctx changes, so never shrink between turns.
+    current = _OLLAMA_CTX_BY_MODEL.get(model, 0)
+    if est_tokens > max(4096, current):
+        ctx = max(4096, current)
         while ctx < est_tokens and ctx < OLLAMA_MAX_CTX:
             ctx *= 2
-        try:
-            from core.hardware.models import _OLLAMA_SHOW_CACHE
-
-            info = (_OLLAMA_SHOW_CACHE.get(model) or (0, {}))[1]
-            model_max = int(info.get("context_length") or 0)
-            if model_max:
-                ctx = min(ctx, model_max)
-        except Exception:
-            pass
-        extra["options"] = {"num_ctx": min(ctx, OLLAMA_MAX_CTX)}
+        ctx = min(ctx, OLLAMA_MAX_CTX)
+        if model_max:
+            ctx = min(ctx, model_max)
+        _OLLAMA_CTX_BY_MODEL[model] = max(current, ctx)
+    if _OLLAMA_CTX_BY_MODEL.get(model):
+        extra["options"] = {"num_ctx": _OLLAMA_CTX_BY_MODEL[model]}
     return extra
 
 

@@ -340,3 +340,34 @@ def test_identity_migration_without_admin_promotes_oldest_real_user(tmp_path):
     con.close()
     report = migrate_identity(str(db), backup_dir=str(tmp_path / "b"))
     assert report["owner_id"] == "u-old-user"
+
+
+def test_identity_migration_web_mode_never_promotes_plain_user(tmp_path):
+    from core.auth.identity_migration import migrate_identity_engine
+    from sqlalchemy import create_engine
+
+    db = tmp_path / "web.db"
+    _make_legacy_db(db)
+    con = sqlite3.connect(db)
+    con.execute("update users set role='user' where role='admin'")
+    con.commit()
+    con.close()
+    eng = create_engine(f"sqlite:///{db}")
+    report = migrate_identity_engine(eng, backup_dir=str(tmp_path / "b"), allow_user_promotion=False)
+    eng.dispose()
+    assert report["owner_id"] is None
+    con = sqlite3.connect(db)
+    assert con.execute("select count(*) from users where role='owner'").fetchone()[0] == 0
+    con.close()
+
+
+def test_web_sessionless_tokens_revoked_by_logout():
+    import time as _t
+
+    e = _email("websess")
+    uid = _register(e).json()["user"]["id"]
+    old = jwt.encode({"sub": uid, "email": e, "iat": int(_t.time()) - 10, "exp": int(_t.time()) + 3600}, SECRET_KEY, algorithm=ALGORITHM)
+    assert client.get("/api/v1/auth/me", headers=_auth(old)).status_code == 200
+    tok = _login(e).json()["access_token"]
+    client.post("/api/v1/auth/logout", headers=_auth(tok))
+    assert client.get("/api/v1/auth/me", headers=_auth(old)).status_code == 401

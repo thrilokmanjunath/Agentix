@@ -90,16 +90,20 @@ def _serialize_doc_summary(doc: DocumentRecord, job: Optional[DocumentJob]) -> D
     }
 
 
-import threading as _threading
+from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
 
-# One document (OCR/parse/index) job at a time: PaddleOCR + PDF rasterisation
-# are memory-heavy, and concurrent jobs were unbounded before.
-_DOC_JOB_SLOTS = _threading.BoundedSemaphore(int(os.getenv("AGENTIX_DOC_JOB_CONCURRENCY", "1")))
+# Dedicated, bounded worker for document (OCR/parse/index) jobs. PaddleOCR + PDF
+# rasterisation are memory-heavy; jobs queue here instead of occupying (and
+# potentially exhausting) the shared request threadpool.
+_DOC_EXECUTOR = _ThreadPoolExecutor(
+    max_workers=max(1, int(os.getenv("AGENTIX_DOC_JOB_CONCURRENCY", "1"))),
+    thread_name_prefix="agentix-doc-job",
+)
 
 
 def _run_document_job_bounded(job_id: str):
-    with _DOC_JOB_SLOTS:
-        return process_document_job(job_id)
+    """Enqueue and return immediately; the job's state lives in DocumentJob rows."""
+    _DOC_EXECUTOR.submit(process_document_job, job_id)
 
 
 @router.post("/upload", response_model=BaseResponse)

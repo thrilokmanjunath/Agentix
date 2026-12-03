@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, Float
+from sqlalchemy import BigInteger, Column, Integer, String, Boolean, DateTime, ForeignKey, Text, Float
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 import uuid
@@ -22,6 +22,10 @@ class User(Base):
     created_at = Column(DateTime, default=_utc_now)
 
     # Enterprise Two-Factor Authentication (TOTP)
+    # Sessionless (web-federated / pre-upgrade) tokens issued before this
+    # instant are rejected: makes logout/password change/admin reset effective
+    # for tokens that are not bound to a user_sessions row.
+    tokens_valid_after = Column(DateTime, nullable=True)
     two_factor_enabled = Column(Boolean, default=False, nullable=False)
     two_factor_secret_encrypted = Column(String, nullable=True)
     two_factor_confirmed_at = Column(DateTime, nullable=True)
@@ -91,7 +95,7 @@ class Dataset(Base):
     filepath = Column(String, nullable=False)
     rows = Column(Integer, default=0)
     columns = Column(Integer, default=0)
-    size_bytes = Column(Integer, default=0)
+    size_bytes = Column(BigInteger, default=0)
     created_at = Column(DateTime, default=_utc_now)
 
     # Pipeline intermediate state & persisted metadata

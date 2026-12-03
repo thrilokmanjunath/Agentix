@@ -34,7 +34,10 @@ PANDAS_NA_VALUES = [
     "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null",
 ]
 
-DEFAULT_BLOCK_BYTES = 32 * 1024 * 1024
+# Arrow's streaming CSV reader keeps ~40 blocks in flight (measured: peak Arrow
+# allocation = 40x block size, independent of file size). 4 MB blocks bound
+# conversion at ~170 MB with <10% throughput cost vs 32 MB blocks.
+DEFAULT_BLOCK_BYTES = 4 * 1024 * 1024
 
 
 def ml_max_rows() -> int:
@@ -78,12 +81,19 @@ def _is_temporal(t: pa.DataType) -> bool:
     return pa.types.is_timestamp(t) or pa.types.is_date(t) or pa.types.is_time(t)
 
 
+class ShortRowsDetected(Exception):
+    """Rows with fewer fields than the header: pandas pads them with NaN, Arrow
+    cannot - the caller falls back to the pandas loader for exact parity."""
+
+
 class _InvalidRowCounter:
     def __init__(self) -> None:
         self.count = 0
 
     def __call__(self, row) -> str:  # pyarrow InvalidRow handler
-        self.count += 1
+        if row.actual_columns < row.expected_columns:
+            return "error"  # surfaces as ArrowInvalid -> ShortRowsDetected
+        self.count += 1  # too many fields: pandas would fail the whole file; skip and report
         return "skip"
 
 
@@ -107,13 +117,15 @@ def csv_to_parquet(
     enc = (encoding or "utf-8").lower().replace("_", "-")
     if enc in ("utf-8-sig",):
         enc = "utf-8"  # Arrow strips the BOM itself
-    forced_string: Dict[str, pa.DataType] = {}
+    forced: Dict[str, pa.DataType] = {}
+    encodings_tried = [enc]
     for attempt in range(max_type_retries + 1):
         tmp = dest + ".partial"
         invalid = _InvalidRowCounter()
         rows = 0
         writer: Optional[pq.ParquetWriter] = None
         names: Optional[List[str]] = None
+        reader = None
         try:
             reader = pacsv.open_csv(
                 src,
@@ -124,16 +136,15 @@ def csv_to_parquet(
                 convert_options=pacsv.ConvertOptions(
                     null_values=PANDAS_NA_VALUES,
                     strings_can_be_null=True,
-                    column_types=forced_string or None,
+                    column_types=forced or None,
                     timestamp_parsers=[],
                 ),
             )
             schema = reader.schema
-            temporal = [f.name for f in schema if _is_temporal(f.type) and f.name not in forced_string]
+            temporal = [f.name for f in schema if _is_temporal(f.type) and f.name not in forced]
             if temporal:
-                # restart with temporal columns pinned to string (pandas parity)
                 for n in temporal:
-                    forced_string[n] = pa.string()
+                    forced[n] = pa.string()  # pandas never auto-parses dates
                 continue
             names = clean_column_names(schema.names)
             out_schema = pa.schema([pa.field(n, f.type) for n, f in zip(names, schema)])
@@ -144,29 +155,59 @@ def csv_to_parquet(
                 rows += tbl.num_rows
             writer.close()
             writer = None
+            binary_cols = [f.name for f in schema if pa.types.is_binary(f.type) or pa.types.is_large_binary(f.type)]
+            if binary_cols:
+                # Arrow yields binary when bytes are not valid in the detected
+                # encoding (detection only samples the head of the file).
+                nxt = next((e for e in ("cp1252", "latin-1") if e not in encodings_tried), None)
+                if nxt is None:
+                    raise ValueError(f"Columns {binary_cols} contain undecodable bytes; re-save the file as UTF-8.")
+                logger.info("[columnar] undecodable bytes in %s; retrying with %s", binary_cols, nxt)
+                enc = nxt
+                encodings_tried.append(nxt)
+                continue
             os.replace(tmp, dest)
             return {
                 "rows": rows,
                 "cols": len(names),
                 "malformed_rows_skipped": invalid.count,
-                "string_coerced_columns": sorted(forced_string),
+                "widened_columns": {k: str(v) for k, v in sorted(forced.items())},
+                "encoding": enc,
                 "type_retries": attempt,
             }
         except pa.ArrowInvalid as exc:
             msg = str(exc)
+            if "Expected" in msg and "columns, got" in msg:
+                raise ShortRowsDetected(msg) from exc
+            if "invalid UTF8" in msg or "invalid utf8" in msg.lower():
+                nxt = next((e for e in ("cp1252", "latin-1") if e not in encodings_tried), None)
+                if nxt is None:
+                    raise ValueError("File contains bytes that are not valid text; re-save it as UTF-8.") from exc
+                logger.info("[columnar] invalid UTF-8 for %s; retrying with %s", enc, nxt)
+                enc = nxt
+                encodings_tried.append(nxt)
+                continue
             bad = None
-            # e.g. "In CSV column #3: CSV conversion error to int64: invalid value 'x'"
-            if "column #" in msg:
+            # e.g. "In CSV column #3: Row #12: CSV conversion error to int64: invalid value 'x'"
+            if "column #" in msg and reader is not None:
                 try:
                     idx = int(msg.split("column #", 1)[1].split(":", 1)[0])
-                    src_names = reader.schema.names if 'reader' in locals() else []
+                    src_names = reader.schema.names
                     bad = src_names[idx] if idx < len(src_names) else None
                 except Exception:
                     bad = None
-            if bad is None or bad in forced_string or attempt >= max_type_retries:
+            if bad is None or attempt >= max_type_retries:
                 raise
-            logger.info("[columnar] column %r has mixed types; re-reading it as text", bad)
-            forced_string[bad] = pa.string()
+            current = forced.get(bad) or reader.schema.field(bad).type
+            # Widen like pandas would: int/null -> float64 -> string (last resort).
+            if (pa.types.is_integer(current) or pa.types.is_null(current) or pa.types.is_boolean(current)) and "to string" not in msg:
+                nxt_type = pa.float64()
+            elif pa.types.is_string(current):
+                raise
+            else:
+                nxt_type = pa.string()
+            logger.info("[columnar] column %r: %s conflicts; widening to %s", bad, current, nxt_type)
+            forced[bad] = nxt_type
         finally:
             if writer is not None:
                 writer.close()
@@ -217,45 +258,60 @@ def _is_numeric(t: pa.DataType) -> bool:
     return (pa.types.is_integer(t) or pa.types.is_floating(t)) and not pa.types.is_boolean(t)
 
 
-def profile_parquet(path: str, dataset_name: str, batch_rows: int = 262_144) -> Dict[str, Any]:
-    """Single-pass profile equivalent to the pandas ProfilingAgent output."""
+def _hash_frame(batch: pa.RecordBatch):
+    """Row hashes with a dtype-stable representation across batches (an int
+    column is int64 in a batch without nulls but float64 with nulls in pandas)."""
     import pandas as pd
 
+    cols = []
+    for col in batch.columns:
+        t = col.type
+        if pa.types.is_integer(t) or pa.types.is_boolean(t) or pa.types.is_floating(t):
+            col = pc.cast(col, pa.float64())
+        cols.append(col)
+    frame = pa.RecordBatch.from_arrays(cols, names=batch.schema.names).to_pandas()
+    return pd.util.hash_pandas_object(frame, index=False).to_numpy()
+
+
+def profile_parquet(path: str, dataset_name: str, batch_rows: int = 131_072) -> Dict[str, Any]:
+    """Single-pass profile equivalent to the pandas ProfilingAgent output.
+
+    Memory: one batch + 8 bytes/row of hashes (exact duplicate count) + one
+    numeric column at a time for quantiles (Arrow compute, GIL released)."""
     pf = pq.ParquetFile(path)
     schema = pf.schema_arrow
     names = schema.names
+    total = pf.metadata.num_rows
     nulls = {n: 0 for n in names}
-    hashes: List[np.ndarray] = []
+    hashes = np.empty(total, dtype=np.uint64)
     rows = 0
     mem_bytes = 0
     for batch in pf.iter_batches(batch_size=batch_rows):
-        rows += batch.num_rows
+        n = batch.num_rows
         mem_bytes += batch.nbytes
-        for i, n in enumerate(names):
-            nulls[n] += batch.column(i).null_count
-        # pandas row hashing gives the exact duplicated() semantics (NaN == NaN)
-        hashes.append(pd.util.hash_pandas_object(batch.to_pandas(), index=False).to_numpy())
-    if hashes:
-        allh = np.concatenate(hashes)
-        hashes.clear()
-        duplicates = int(allh.size - np.unique(allh).size)
-        del allh
-    else:
-        duplicates = 0
+        for i, name in enumerate(names):
+            nulls[name] += batch.column(i).null_count
+        hashes[rows:rows + n] = _hash_frame(batch)
+        rows += n
+    hashes = hashes[:rows]
+    hashes.sort(kind="stable" if rows < 1_000_000 else "quicksort")  # in place
+    duplicates = int(rows - (1 + np.count_nonzero(hashes[1:] != hashes[:-1]))) if rows else 0
+    del hashes
 
     numeric_cols = [f.name for f in schema if _is_numeric(f.type)]
     outliers = 0
     for col in numeric_cols:  # one column in memory at a time
         arr = pf.read(columns=[col]).column(0)
-        vals = arr.drop_null().to_numpy(zero_copy_only=False).astype("float64", copy=False)
-        vals = vals[~np.isnan(vals)]
-        if vals.size >= 4:
-            q1, q3 = np.quantile(vals, [0.25, 0.75])
+        if pa.types.is_floating(arr.type):
+            arr = pc.filter(arr, pc.invert(pc.is_nan(arr)))
+        arr = pc.drop_null(arr)
+        if len(arr) >= 4:
+            q1, q3 = pc.quantile(arr, q=[0.25, 0.75], interpolation="linear").to_pylist()
             iqr = q3 - q1
             if iqr > 0:
                 lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
-                outliers += int(((vals < lo) | (vals > hi)).sum())
-        del vals, arr
+                outliers += int(pc.sum(pc.or_(pc.less(arr, lo), pc.greater(arr, hi)).cast(pa.int64())).as_py() or 0)
+        del arr
 
     dtypes = _pandas_dtype_names(schema)
     missing = int(sum(nulls.values()))

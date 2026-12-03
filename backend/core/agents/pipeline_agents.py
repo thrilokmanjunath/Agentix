@@ -44,7 +44,7 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
         return PipelineInput(**data) if isinstance(data, dict) else data
         
     def execute(self, validated_data: PipelineInput, engine: ProcessingEngine) -> PipelineOutput:
-        from core.engines.columnar import csv_to_parquet, ml_max_rows, parquet_shape, sample_parquet
+        from core.engines.columnar import ShortRowsDetected, csv_to_parquet, ml_max_rows, parquet_shape, sample_parquet
         from core.engines.format_detector import DatasetFormat, FormatDetector
 
         file_path = validated_data.file_path
@@ -55,8 +55,16 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
         if meta.format in (DatasetFormat.CSV, DatasetFormat.TSV):
             # Streaming Arrow conversion: bounded memory regardless of file size.
             delimiter = meta.delimiter or ("," if meta.format == DatasetFormat.CSV else "\t")
-            ingest = csv_to_parquet(file_path, parquet_path, delimiter=delimiter, encoding=meta.encoding or "utf-8")
-            ingest["engine"] = "arrow-streaming"
+            try:
+                ingest = csv_to_parquet(file_path, parquet_path, delimiter=delimiter, encoding=meta.encoding or "utf-8")
+                ingest["engine"] = "arrow-streaming"
+            except ShortRowsDetected:
+                # Rows with missing trailing fields: pandas pads them with NaN.
+                # Keep exact semantics via the format-specific loader.
+                data_obj = engine.load_dataset(file_path)
+                engine.save_dataset(data_obj, parquet_path)
+                del data_obj
+                ingest = {"engine": f"{type(engine).__name__} (short-row fallback)"}
         else:
             # JSON/XLSX/Parquet keep the format-specific loaders.
             data_obj = engine.load_dataset(file_path)

@@ -290,6 +290,18 @@ _QUERY_INDEXES = (
 )
 
 
+def ensure_wide_integer_columns():
+    """datasets.size_bytes must hold >2 GB files (now supported). SQLite INTEGER
+    is already 64-bit; Postgres needs an explicit widening."""
+    if engine.url.get_backend_name() != "postgresql":
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE datasets ALTER COLUMN size_bytes TYPE BIGINT"))
+    except Exception as exc:
+        logger.warning("Could not widen datasets.size_bytes: %s", exc)
+
+
 def ensure_query_indexes():
     from sqlalchemy import inspect as _inspect
 
@@ -317,6 +329,7 @@ def _run_identity_migration():
             engine,
             backup_dir=str(get_backups_dir()),
             disable_demo_admin=not (dev or os.getenv("ENABLE_DEMO_LOGIN") == "true"),
+            allow_user_promotion=os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true",
         )
     except Exception as exc:  # never block startup on this; log loudly
         logger.error("Identity migration failed (accounts untouched): %s", exc, exc_info=True)
@@ -329,6 +342,7 @@ def init_db():
         Base.metadata.create_all(bind=engine)
         _migrate_add_missing_columns()
         ensure_query_indexes()
+        ensure_wide_integer_columns()
         ensure_sqlite_fts()
         logger.info("Database schema initialized.")
         ensure_guest_user()

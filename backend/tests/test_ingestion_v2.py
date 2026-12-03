@@ -165,7 +165,7 @@ def test_streaming_csv_conversion_matches_pandas(tmp_path):
     p = tmp_path / "m.csv"
     p.write_bytes(data)
     info = csv_to_parquet(str(p), str(tmp_path / "m.parquet"), block_size=16 * 1024)
-    assert "amount" in info["string_coerced_columns"]
+    assert info["widened_columns"].get("amount") == "string"
     a = pd.read_parquet(tmp_path / "m.parquet")
     b = pd.read_csv(p, low_memory=False)
     assert a.shape == b.shape
@@ -187,3 +187,85 @@ def test_ml_working_set_is_capped_and_reported(monkeypatch):
     eda = job["result"]["EDAAgent"]["result"]
     assert eda["sampled"] is True and eda["source_rows"] == 5025
     assert job["result"]["ProfilingAgent"]["rows"] == 5025  # profile is always on the full data
+
+
+def test_int_column_widens_to_float_not_string(tmp_path):
+    from core.engines.columnar import csv_to_parquet
+
+    head = "".join(f"{i},{i % 7}\n" for i in range(5000))
+    p = tmp_path / "w.csv"
+    p.write_text("id,qty\n" + head + "5000,1.5\n6000,\n")
+    csv_to_parquet(str(p), str(tmp_path / "w.parquet"), block_size=8 * 1024)
+    a = pd.read_parquet(tmp_path / "w.parquet")
+    b = pd.read_csv(p)
+    assert str(a["qty"].dtype) == "float64" == str(b["qty"].dtype)
+    assert a.astype(str).equals(b.astype(str))
+
+
+def test_late_null_then_numeric_column_is_numeric(tmp_path):
+    from core.engines.columnar import csv_to_parquet
+
+    p = tmp_path / "n.csv"
+    p.write_text("id,maybe\n" + "".join(f"{i},\n" for i in range(5000)) + "5000,3.25\n")
+    csv_to_parquet(str(p), str(tmp_path / "n.parquet"), block_size=8 * 1024)
+    assert str(pd.read_parquet(tmp_path / "n.parquet")["maybe"].dtype) == "float64"
+
+
+def test_short_rows_fall_back_to_pandas_parity(tmp_path):
+    from core.engines.columnar import ShortRowsDetected, csv_to_parquet
+
+    p = tmp_path / "s.csv"
+    p.write_text("a,b,c\n1,2,3\n4,5\n7,8,9\n")
+    with pytest.raises(ShortRowsDetected):
+        csv_to_parquet(str(p), str(tmp_path / "s.parquet"))
+
+
+def test_latin1_bytes_late_in_file_are_decoded(tmp_path):
+    from core.engines.columnar import csv_to_parquet
+
+    p = tmp_path / "l.csv"
+    p.write_bytes(b"id,name\n" + b"".join(b"%d,plain\n" % i for i in range(4000)) + b"4000,caf\xe9\n")
+    info = csv_to_parquet(str(p), str(tmp_path / "l.parquet"), block_size=8 * 1024)
+    a = pd.read_parquet(tmp_path / "l.parquet")
+    assert a["name"].iloc[-1] == "caf\u00e9" and info["encoding"] in ("cp1252", "latin-1")
+
+
+def test_duplicate_count_stable_across_batches_with_nulls(tmp_path):
+    import numpy as np
+    from core.engines.columnar import profile_parquet
+
+    df = pd.DataFrame({"k": np.arange(1000) % 10, "v": [1.0] * 1000})
+    df.loc[5, "k"] = None  # first half has a null -> float in pandas
+    df["k"] = df["k"].astype("Int64")
+    df.to_parquet(tmp_path / "d.parquet", row_group_size=500)
+    prof = profile_parquet(str(tmp_path / "d.parquet"), "d", batch_rows=500)
+    assert prof["duplicates"] == int(df.astype("float64").duplicated().sum())
+
+
+@pytest.mark.parametrize("bad_id", [".", "", "..", "C:\\Users\\x", "/etc", "not-a-uuid", "../x"])
+def test_upload_complete_rejects_non_session_ids_without_touching_files(bad_id):
+    """Regression (independent review, critical): '.'/'' resolved to the shared
+    upload root and the cleanup rmtree deleted every user's uploads."""
+    import core.api.v1.routes_data as rd
+
+    sentinel = os.path.join(rd.TEMP_UPLOAD_DIR, "other_users_dataset.csv")
+    with open(sentinel, "w") as f:
+        f.write("a,b\n1,2\n")
+    r = client.post("/api/v1/dataset/upload/complete", json={"upload_id": bad_id, "file_name": "x.csv"})
+    assert r.status_code in (400, 404, 422)
+    assert os.path.exists(sentinel)
+    os.remove(sentinel)
+
+
+def test_stale_sweep_respects_recent_chunk_activity(tmp_path, monkeypatch):
+    import time as _t
+    import core.api.v1.routes_data as rd
+
+    data = _csv_bytes(800)
+    r, n = _init(data)
+    uid = r.json()["upload_id"]
+    d = os.path.join(rd.TEMP_UPLOAD_DIR, uid)
+    old = _t.time() - 2 * rd.UPLOAD_SESSION_TTL_S
+    os.utime(d, (old, old))  # dir mtime old, but files inside are fresh
+    rd.sweep_stale_upload_sessions()
+    assert os.path.isdir(d)

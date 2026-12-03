@@ -479,9 +479,11 @@ fn terminate_sidecar_tree(state: &AppState, pid: u32, token: &str) {
                 .output();
         }
         let _ = token; // token is no longer on the command line
-        let pattern = format!("--instance {}", sidecar_instance_tag());
+        // The pattern must not start with '-' (pkill would parse it as an
+        // option); match on the unique tag itself.
+        let pattern = format!("instance {}", sidecar_instance_tag());
         let _ = std::process::Command::new("pkill")
-            .args(["-KILL", "-f", &pattern])
+            .args(["-KILL", "-f", "--", &pattern])
             .output();
     }
 }

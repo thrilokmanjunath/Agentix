@@ -277,7 +277,16 @@ def main():
         sys.exit(_run_smoke_check())
 
     # 1. Determine Port & Session Token
-    port = args.port if args.port > 0 else find_free_port()
+    # Bind the listening socket NOW and hand it to uvicorn: no window in which
+    # another process can take the port (find-then-bind race), and the socket
+    # is already accepting into its backlog when the READY handshake is printed,
+    # so the shell's first request can never be refused.
+    listen_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if os.name != "nt":
+        listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listen_sock.bind(("127.0.0.1", args.port if args.port > 0 else 0))
+    listen_sock.listen(2048)
+    port = listen_sock.getsockname()[1]
     session_token = (
         (os.environ.get("AGENTIX_SESSION_TOKEN") or "").strip()
         or args.token.strip()
@@ -399,7 +408,7 @@ def main():
         signal.signal(signal.SIGTERM, handle_signal)
 
     try:
-        server.run()
+        server.run(sockets=[listen_sock])
     except Exception as e:
         print(f"[AGENTIX_BACKEND_ERROR] Server crash: {e}", file=sys.stderr, flush=True)
         sys.exit(1)

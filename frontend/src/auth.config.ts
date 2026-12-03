@@ -72,7 +72,8 @@ async function fetchBackendTokenForUser(email: string, password: string): Promis
 function resolveAuthSecret(): string {
   const configured = (process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || "").trim();
   if (configured && configured !== "agentix-institutional-development-secret-2026") return configured;
-  if (process.env.NODE_ENV === "production") {
+  // `next build` evaluates this module without runtime secrets; only refuse at runtime.
+  if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") {
     throw new Error("AUTH_SECRET must be set to a private value in production.");
   }
   return "agentix-local-development-only-secret";

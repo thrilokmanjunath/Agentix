@@ -50,7 +50,7 @@ def _backup_sqlite(db_file: str, backup_dir: str) -> str:
     return dest
 
 
-def _plan(conn) -> dict:
+def _plan(conn, allow_user_promotion: bool = True) -> dict:
     rows = conn.execute(
         text("SELECT id, email, role, is_active, created_at FROM users")
     ).mappings().all()
@@ -67,7 +67,9 @@ def _plan(conn) -> dict:
     owner_id: Optional[str] = None
     if not has_owner:
         admins = sorted([r for r in real if (r["role"] or "").lower() == "admin" and _active(r)], key=_key)
-        others = sorted([r for r in real if _active(r)], key=_key)
+        # A plain user is only promoted on a single-operator desktop install;
+        # on a web deployment that would hand ownership to whoever registered first.
+        others = sorted([r for r in real if _active(r)], key=_key) if allow_user_promotion else []
         pick = (admins or others or [None])[0]
         owner_id = pick["id"] if pick else None
     demo = next((r for r in rows if r["id"] == "default-user" and _active(r)), None)
@@ -78,11 +80,12 @@ def migrate_identity_engine(
     engine: Engine,
     backup_dir: Optional[str] = None,
     disable_demo_admin: bool = True,
+    allow_user_promotion: bool = True,
 ) -> dict:
     report = {"changed": False, "owner_id": None, "normalised": [], "backup_path": None, "demo_admin_disabled": False}
     with engine.connect() as conn:
         try:
-            plan = _plan(conn)
+            plan = _plan(conn, allow_user_promotion=allow_user_promotion)
         except Exception as exc:  # table missing on a brand-new DB etc.
             logger.info("identity migration skipped: %s", exc)
             return report

@@ -34,7 +34,7 @@ export default function WorkspacePage() {
   const { data: session } = useSession();
   const [userProfile, setUserProfile] = useState<{ firstName?: string; email?: string; role?: string } | null>(null);
   const displayName = userProfile?.firstName || session?.user?.name?.split(' ')[0] || session?.user?.email?.split('@')[0] || 'Operator';
-  const isAdmin = String(userProfile?.role || (session?.user as any)?.role || 'USER').toUpperCase() === 'ADMIN';
+  const isAdmin = ['ADMIN', 'OWNER'].includes(String(userProfile?.role || (session?.user as any)?.role || 'USER').toUpperCase());
   const [data, setData] = useState<any>(null);
   const [workflowNodes, setWorkflowNodes] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);

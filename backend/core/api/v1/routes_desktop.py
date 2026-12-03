@@ -290,15 +290,18 @@ def request_owner_recovery(db: Session = Depends(get_db)):
     path = _recovery_code_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     expires = int(time.time()) + 15 * 60
-    path.write_text(
+    content = (
         "Agentix owner recovery code (valid 15 minutes, single use).\n"
-        f"expires={expires}\n{code}\n",
-        encoding="utf-8",
-    )
+        f"expires={expires}\n{code}\n"
+    ).encode("utf-8")
     try:
-        os.chmod(path, 0o600)
+        path.unlink()
     except OSError:
         pass
+    # Created 0600 atomically (never briefly world-readable).
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(content)
     return {"status": "ok", "location": str(path), "expires_in_seconds": 900}
 
 
