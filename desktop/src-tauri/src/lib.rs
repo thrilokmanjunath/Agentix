@@ -419,17 +419,20 @@ fn terminate_sidecar_tree(state: &AppState, pid: u32, token: &str) {
         std::thread::sleep(Duration::from_millis(250));
     }
 
+    #[cfg(target_os = "windows")]
+    if pid > 0 {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+
     if let Ok(mut guard) = state.child.lock() {
         if let Some(child) = guard.take() {
             let _ = child.kill();
         }
-    }
-
-    #[cfg(target_os = "windows")]
-    if pid > 0 {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
     }
 
     #[cfg(unix)]

@@ -1,1 +1,1 @@
-4674c043f758ed66deded7ddb0bf675a18beef34e851216e23038b29c16bcbaa  macos/Agentix.dmg
+0ae7f129062292e1af8d3a82027301ec03163edb995d8f8dc053781aceff4d9c  macos/Agentix.dmg

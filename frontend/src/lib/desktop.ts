@@ -75,7 +75,7 @@ export async function getDesktopInfo(): Promise<DesktopInfo | null> {
           restart_count: 0,
           last_error: null,
           platform: 'desktop',
-          version: '1.0.4',
+          version: '1.1.0',
         };
       }
     }

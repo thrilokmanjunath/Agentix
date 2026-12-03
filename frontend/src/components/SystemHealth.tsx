@@ -31,7 +31,11 @@ export function SystemHealthDashboard({ simplified = false }: { simplified?: boo
     };
 
     fetchHealth();
-    const interval = setInterval(fetchHealth, 5000);
+    const interval = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        fetchHealth();
+      }
+    }, 15000);
     return () => { isMounted = false; clearInterval(interval); };
   }, []);
 

@@ -93,7 +93,11 @@ export default function WorkspacePage() {
       })
       .catch(() => {});
 
-    const interval = setInterval(fetchData, 4000);
+    const interval = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        fetchData();
+      }
+    }, 15000);
     return () => {
       isMounted = false;
       clearInterval(interval);

@@ -114,8 +114,8 @@ def ensure_guest_user():
             logger.info("Created default guest_user row.")
 
         allow_demo_admin = (
-            os.getenv("ENVIRONMENT", "development") == "development"
-            or os.getenv("ENABLE_DEMO_LOGIN") == "true"
+            os.getenv("AGENTIX_DESKTOP_MODE", "").lower() != "true"
+            and os.getenv("ENVIRONMENT", "development") == "development"
         )
         if allow_demo_admin:
             admin = db.query(User).filter(User.email == "admin@agentix.com").first()

@@ -261,7 +261,59 @@ class ChunkedPandasEngine(ProcessingEngine):
             yield sanitize_dataframe_columns(df)
 
     def _stream_json_array(self, source_path: str, meta: FormatMetadata) -> Iterator[pd.DataFrame]:
-        # For standard JSON, read and normalize records in chunk batches
+        # Incrementally stream top-level JSON arrays in chunks without loading the entire file into RAM.
+        file_size = os.path.getsize(source_path)
+        if file_size > 10 * 1024 * 1024:
+            decoder = json.JSONDecoder()
+            batch = []
+            buf = ""
+            started = False
+            with open(source_path, "r", encoding="utf-8") as f:
+                while True:
+                    chunk = f.read(1024 * 1024)
+                    if not chunk and not buf:
+                        break
+                    buf += chunk
+                    if not started:
+                        stripped = buf.lstrip()
+                        if not stripped:
+                            buf = ""
+                            continue
+                        if stripped.startswith("["):
+                            buf = stripped[1:]
+                            started = True
+                        else:
+                            # Wrapper dict or non-array JSON > 10MB: fall back to standard load
+                            buf = ""
+                            break
+                    pos = 0
+                    while True:
+                        while pos < len(buf) and buf[pos] in " \t\r\n,":
+                            pos += 1
+                        if pos >= len(buf):
+                            buf = ""
+                            break
+                        if buf[pos] == "]":
+                            buf = ""
+                            chunk = ""
+                            break
+                        try:
+                            obj, next_pos = decoder.raw_decode(buf, pos)
+                            batch.append(obj)
+                            pos = next_pos
+                            if len(batch) >= self.chunksize:
+                                yield sanitize_dataframe_columns(pd.json_normalize(batch))
+                                batch = []
+                        except json.JSONDecodeError:
+                            buf = buf[pos:]
+                            break
+                    if not chunk and not buf:
+                        break
+            if started:
+                if batch:
+                    yield sanitize_dataframe_columns(pd.json_normalize(batch))
+                return
+
         with open(source_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 

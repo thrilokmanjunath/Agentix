@@ -30,10 +30,10 @@ TEMP_UPLOAD_DIR = str(get_temp_uploads_dir())
 os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
 
 ALLOWED_EXTENSIONS = {".csv", ".tsv", ".xlsx", ".json", ".jsonl", ".ndjson", ".parquet"}
-MAX_FILE_SIZE_MB = 500
+MAX_FILE_SIZE_MB = 5120
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
 MAX_COLUMNS = 500
-MAX_ROWS = 2000000 # 2 million rows limit
+MAX_ROWS = 100_000_000 # 100 million rows limit for 500MB-5GB chunked ingestion
 
 class UploadInitReq(BaseModel):
     file_name: str
@@ -281,18 +281,40 @@ def preview_dataset_endpoint(dataset_name: str, limit: int = 20, current_user: U
         fpath = ds.parquet_path if ds.parquet_path and os.path.exists(ds.parquet_path) else ds.filepath
         if not fpath or not os.path.exists(fpath):
             raise HTTPException(status_code=404, detail="Dataset binary missing on disk")
-        df = pd.read_parquet(fpath) if fpath.endswith(".parquet") else pd.read_csv(fpath)
-        head_df = df.head(max(1, min(limit, 100)))
+        safe_limit = max(1, min(limit, 100))
+        if fpath.endswith(".parquet"):
+            import pyarrow.parquet as pq
+            pf = pq.ParquetFile(fpath)
+            total_rows = int(pf.metadata.num_rows)
+            col_names = [str(f.name) for f in pf.schema_arrow]
+            dtypes_map = {str(f.name): str(f.type) for f in pf.schema_arrow}
+            batch = next(pf.iter_batches(batch_size=safe_limit), None)
+            head_df = batch.to_pandas().head(safe_limit) if batch is not None else pd.DataFrame(columns=col_names)
+        else:
+            sep = "\t" if fpath.endswith(".tsv") else ","
+            head_df = pd.read_csv(fpath, sep=sep, nrows=safe_limit, low_memory=False)
+            col_names = [str(c) for c in head_df.columns]
+            dtypes_map = {str(c): str(dt) for c, dt in head_df.dtypes.items()}
+            # Stream newline count in 1MB binary chunks to avoid loading multi-GB CSV into RAM
+            line_count = 0
+            with open(fpath, "rb") as fh:
+                while True:
+                    buf = fh.read(1024 * 1024)
+                    if not buf:
+                        break
+                    line_count += buf.count(b"\n")
+            total_rows = max(0, line_count - 1) if line_count > 0 else len(head_df)
+
         preview_rows = json.loads(head_df.to_json(orient="records", date_format="iso"))
         return {
             "status": "success",
             "dataset": {
                 "id": ds.id,
                 "name": ds.name,
-                "rows": int(len(df)),
-                "columns": int(len(df.columns)),
-                "column_names": [str(c) for c in df.columns],
-                "dtypes": {str(c): str(dt) for c, dt in df.dtypes.items()},
+                "rows": total_rows,
+                "columns": int(len(col_names)),
+                "column_names": col_names,
+                "dtypes": dtypes_map,
                 "target_column": ds.target_column,
                 "problem_type": ds.problem_type,
                 "preview": preview_rows,

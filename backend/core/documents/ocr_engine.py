@@ -33,6 +33,11 @@ def _get_ocr():
             return _OCR_INSTANCE
         configure_runtime_env()
         try:
+            from core.services.http_utils import sanitize_tls_and_proxy_env
+            sanitize_tls_and_proxy_env()
+        except Exception:
+            pass
+        try:
             from paddleocr import PaddleOCR
 
             _OCR_INSTANCE = PaddleOCR(

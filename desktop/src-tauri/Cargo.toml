@@ -1,6 +1,6 @@
 [package]
 name = "agentix-desktop"
-version = "1.0.4"
+version = "1.1.0"
 description = "Agentix — Universal AI & Data Science Platform"
 authors = ["Thrilok M", "Piush Kole"]
 edition = "2021"
