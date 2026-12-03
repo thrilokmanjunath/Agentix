@@ -130,7 +130,7 @@ for pkg in [
     "sklearn",
     "scipy",
     "pandas",
-    "polars",
+    # "polars" removed: never imported by the backend (audit), only added bundle size
     "pyarrow",
     "shap",
     "xgboost",
@@ -246,24 +246,59 @@ if sys.platform == "darwin" and _homebrew_omp_path:
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    [],
-    name="agentix-backend",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-)
+# Build layout. Default stays "onefile" (single externalBin, unchanged for the
+# Windows .bat and current Tauri config). AGENTIX_PYI_MODE=onedir produces a
+# folder build that starts without decompressing the whole archive on every
+# launch (see docs/engineering/PERFORMANCE_OPTIMIZATION_REPORT.md).
+_PYI_MODE = os.environ.get("AGENTIX_PYI_MODE", "onefile").lower()
+
+if _PYI_MODE == "onedir":
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name="agentix-backend",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=True,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name="agentix-backend",
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        [],
+        name="agentix-backend",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=True,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+    )

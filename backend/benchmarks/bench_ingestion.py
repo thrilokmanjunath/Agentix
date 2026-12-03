@@ -223,7 +223,7 @@ def main():
         if not p.exists():
             generate_csv(p, s)
         free_gb = shutil.disk_usage(gen_dir).free / 1e9
-        if free_gb < (s * 4) / 1000 + 1:
+        if free_gb < (s * 2.6) / 1000 + 1:  # raw .part + Parquet + working set
             out.append({"size_mb": s, "status": "skipped_insufficient_disk", "free_gb": round(free_gb, 1)})
             continue
         r = run_one(p, s)

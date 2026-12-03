@@ -204,10 +204,18 @@ class PipelineOrchestrator:
                 if stage.status == "completed":
                     if stage.output_data:
                         current_input = {**current_input, **json.loads(stage.output_data)}
+                    if stage.agent_name == "ParserAgent":
+                        engine = self._engine_for_working_set(current_input, engine)
                     continue
                     
                 stage_output = self.execute_stage(run_id, agent_instance, current_input, engine)
                 current_input = {**current_input, **stage_output}
+                if stage.agent_name == "ParserAgent":
+                    # Later stages operate on the (possibly sampled) working
+                    # Parquet, not the raw file: route by ITS size. Routing a
+                    # 200k-row sample to Dask because the raw CSV was 5 GB broke
+                    # CleaningAgent (found by the 5 GB benchmark tier).
+                    engine = self._engine_for_working_set(current_input, engine)
                 
             run.status = "completed"
             self.db.commit()
@@ -221,6 +229,20 @@ class PipelineOrchestrator:
             return {"status": "failed", "run_id": run_id, "error": str(e)}
         finally:
             self.db.close()
+
+    @staticmethod
+    def _engine_for_working_set(current_input: Any, fallback):
+        try:
+            from core.services.data_service import data_service
+
+            name = current_input.get("dataset_name") if isinstance(current_input, dict) else None
+            info = data_service.get_dataset(name) if name else None
+            path = (info or {}).get("parquet_path")
+            if path and os.path.exists(path):
+                return ExecutionEngine.get_optimal_engine(dataset_size_mb=os.path.getsize(path) / (1024 * 1024))
+        except Exception as exc:  # never fail the pipeline on routing
+            logger.warning(f"Working-set engine routing failed, keeping {type(fallback).__name__}: {exc}")
+        return fallback
 
     def run_full_pipeline(self, run_id: str, global_input: Any):
         """
