@@ -148,7 +148,17 @@ jobs:
             mkdir -p release-artifacts
             OUT_DMG="release-artifacts/Agentix-${VERSION}-${{ matrix.platform.arch_label }}.dmg"
             chmod +x packaging/macos/sign_and_notarize.sh
-            APPLE_SIGNING_IDENTITY="$SIGN_ID" ./packaging/macos/sign_and_notarize.sh "$APP_PATH" "$OUT_DMG"
+            for attempt in 1 2 3 4; do
+              rm -f "$OUT_DMG"
+              if APPLE_SIGNING_IDENTITY="$SIGN_ID" ./packaging/macos/sign_and_notarize.sh "$APP_PATH" "$OUT_DMG"; then
+                break
+              fi
+              if [ "$attempt" -eq 4 ]; then
+                exit 1
+              fi
+              echo "DMG creation attempt ${attempt} hit transient hdiutil lock; retrying in 8s..."
+              sleep 8
+            done
           fi
 
       - name: Generate Checksums (macOS)
