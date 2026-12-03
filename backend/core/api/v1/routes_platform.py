@@ -46,7 +46,8 @@ from core.paths import get_data_root, get_temp_uploads_dir
 
 logger = logging.getLogger("agentix_v2")
 router = APIRouter()
-orchestrator = PipelineOrchestrator()
+# Orchestrators are created per request: a module-level instance shared one
+# SQLAlchemy Session across request threads and background tasks.
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +120,7 @@ def profile_endpoint(req: DatasetRequest):
     try:
         from core.agents.profiling_agent import ProfilingAgent, ProfilingInput
 
+        orchestrator = PipelineOrchestrator()
         run_id = orchestrator.start_pipeline(user_id=user_id)
         agent = ProfilingAgent()
         input_data = ProfilingInput(dataset_name=req.dataset_name, user_id=user_id)
@@ -1333,21 +1335,31 @@ def _prepare_chat_context_and_attachments(
         matched_chunks: List[DocumentChunk] = []
         tokens = [w for w in re.findall(r"[A-Za-z0-9]{2,}", query)][:8]
         if tokens and docs_map and _is_sqlite_session(db):
-            fts_query = " OR ".join(tokens)
+            # Quote tokens so words like AND/OR/NEAR are never FTS operators;
+            # rank (bm25) within the SELECTED documents only - previously the
+            # top-15 matches across all documents were taken unranked, so the
+            # chosen documents often fell back to their first 6 chunks.
+            fts_query = " OR ".join(f'"{t}"' for t in tokens)
+            doc_ids = list(docs_map.keys())
+            placeholders = ", ".join(f":d{i}" for i in range(len(doc_ids)))
+            params = {"q": fts_query, **{f"d{i}": d for i, d in enumerate(doc_ids)}}
             try:
                 rows = db.execute(
                     sql_text(
-                        "SELECT chunk_id FROM document_chunks_fts WHERE document_chunks_fts MATCH :q LIMIT 15"
+                        "SELECT chunk_id FROM document_chunks_fts WHERE document_chunks_fts MATCH :q "
+                        f"AND document_id IN ({placeholders}) ORDER BY rank LIMIT 15"
                     ),
-                    {"q": fts_query},
+                    params,
                 ).fetchall()
                 hit_ids = [r[0] for r in rows]
                 if hit_ids:
-                    matched_chunks = (
-                        db.query(DocumentChunk)
-                        .filter(DocumentChunk.id.in_(hit_ids), DocumentChunk.document_id.in_(list(docs_map.keys())))
+                    by_id = {
+                        c.id: c
+                        for c in db.query(DocumentChunk)
+                        .filter(DocumentChunk.id.in_(hit_ids), DocumentChunk.document_id.in_(doc_ids))
                         .all()
-                    )
+                    }
+                    matched_chunks = [by_id[i] for i in hit_ids if i in by_id]  # keep bm25 order
             except Exception:
                 db.rollback()
                 matched_chunks = []
@@ -2394,6 +2406,7 @@ def mlops_endpoint():
 def start_workflow_endpoint(req: DatasetRequest, background_tasks: BackgroundTasks):
     user_id = current_user_id.get() or "guest_user"
     try:
+        orchestrator = PipelineOrchestrator()
         run_id = orchestrator.start_pipeline(user_id=user_id)
         global_input = {"dataset_name": req.dataset_name}
         background_tasks.add_task(orchestrator.run_full_pipeline, run_id, global_input)

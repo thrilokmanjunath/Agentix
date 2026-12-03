@@ -598,12 +598,28 @@ class ModelRegistry:
             if getattr(settings, meta["key_attr"], None)
         ]
         discovered_by_prov: Dict[str, Dict[str, Any]] = {}
+        # Local-only privacy mode: never contact cloud providers (not even
+        # key-authenticated model listing). Show the static catalog instead.
+        local_only = (getattr(settings, "AI_INFERENCE_MODE", "local") or "local").lower() == "local"
+        live_cloud = [] if local_only else configured_cloud
+        for prov_id in configured_cloud:
+            if prov_id not in live_cloud:
+                discovered_by_prov[prov_id] = {
+                    "provider": prov_id,
+                    "models": list(CLOUD_DEFAULT_CATALOG[prov_id]),
+                    "live": False,
+                    "configured": True,
+                    "valid": None,
+                    "auth_error": False,
+                    "error": None,
+                    "skipped_reason": "local-only inference mode",
+                }
 
-        with ThreadPoolExecutor(max_workers=max(3, 3 + len(configured_cloud))) as pool:
+        with ThreadPoolExecutor(max_workers=max(3, 3 + len(live_cloud))) as pool:
             ollama_fut = pool.submit(cls.get_ollama_models)
             lm_fut = pool.submit(cls.get_lm_studio_models)
             manifest_fut = pool.submit(cls.get_installed_ollama_manifests)
-            cloud_futs = {prov_id: pool.submit(cls.discover_cloud_models, prov_id) for prov_id in configured_cloud}
+            cloud_futs = {prov_id: pool.submit(cls.discover_cloud_models, prov_id) for prov_id in live_cloud}
 
             ollama_models = ollama_fut.result()
             lm_studio_models = lm_fut.result()

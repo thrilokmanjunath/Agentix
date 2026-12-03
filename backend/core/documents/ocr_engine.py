@@ -24,6 +24,9 @@ def is_paddleocr_available() -> bool:
     return importlib.util.find_spec("paddleocr") is not None and importlib.util.find_spec("paddle") is not None
 
 
+_PREDICT_LOCK = threading.RLock()
+
+
 def _get_ocr():
     global _OCR_INSTANCE, _OCR_INIT_ERROR
     if _OCR_INSTANCE is not None:
@@ -155,7 +158,8 @@ def extract_image_text(image_path: Union[str, Path]) -> Dict[str, Any]:
         }
 
     try:
-        raw_results = list(engine.predict(path_str))
+        with _PREDICT_LOCK:  # Paddle predictors are not thread-safe (chat + ingestion share one)
+            raw_results = list(engine.predict(path_str))
         parsed = _parse_ocr_result(raw_results)
         if not parsed["full_text"]:
             warnings.append("No legible text detected in image.")
@@ -191,7 +195,8 @@ def extract_image_with_tables(image_path: Union[str, Path], enable_structure: bo
         struct_eng = _get_structure_engine()
         if struct_eng is not None:
             try:
-                struct_res = list(struct_eng.predict(str(image_path)))
+                with _PREDICT_LOCK:
+                    struct_res = list(struct_eng.predict(str(image_path)))
                 for item in struct_res:
                     parsing = item.get("table_res_list") if hasattr(item, "get") else None
                     if parsing:

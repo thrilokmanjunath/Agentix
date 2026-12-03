@@ -477,6 +477,56 @@ def _build_chat_messages(
     return history
 
 
+_HTTP_SESSION_LOCK = threading.Lock()
+_HTTP_SESSION: Optional[requests.Session] = None
+
+
+def _ollama_http() -> requests.Session:
+    """One pooled keep-alive session for the local Ollama daemon (was a new
+    TCP connection per call)."""
+    global _HTTP_SESSION
+    with _HTTP_SESSION_LOCK:
+        if _HTTP_SESSION is None:
+            sess = requests.Session()
+            sess.trust_env = False  # loopback: never route through a proxy
+            adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=8)
+            sess.mount("http://", adapter)
+            _HTTP_SESSION = sess
+        return _HTTP_SESSION
+
+
+OLLAMA_KEEP_ALIVE = os.getenv("AGENTIX_OLLAMA_KEEP_ALIVE", "30m")
+OLLAMA_MAX_CTX = int(os.getenv("AGENTIX_OLLAMA_MAX_CTX", "16384"))
+
+
+def _ollama_options(messages_or_prompt: Any, model: str) -> Dict[str, Any]:
+    """Keep the model resident between turns and size the context window to the
+    prompt, so long grounded prompts are not silently truncated by Ollama's
+    small default context. Memory-aware: only grows beyond the default when the
+    prompt needs it, capped by the model's own limit and AGENTIX_OLLAMA_MAX_CTX."""
+    if isinstance(messages_or_prompt, list):
+        chars = sum(len(str(m.get("content", ""))) for m in messages_or_prompt)
+    else:
+        chars = len(str(messages_or_prompt or ""))
+    est_tokens = int(chars / 3.5) + 1024  # prompt + room for the answer
+    extra: Dict[str, Any] = {"keep_alive": OLLAMA_KEEP_ALIVE}
+    if est_tokens > 4096:
+        ctx = 4096
+        while ctx < est_tokens and ctx < OLLAMA_MAX_CTX:
+            ctx *= 2
+        try:
+            from core.hardware.models import _OLLAMA_SHOW_CACHE
+
+            info = (_OLLAMA_SHOW_CACHE.get(model) or (0, {}))[1]
+            model_max = int(info.get("context_length") or 0)
+            if model_max:
+                ctx = min(ctx, model_max)
+        except Exception:
+            pass
+        extra["options"] = {"num_ctx": min(ctx, OLLAMA_MAX_CTX)}
+    return extra
+
+
 def _generate_ollama(
     prompt: str,
     model: str,
@@ -495,19 +545,17 @@ def _generate_ollama(
                 if m.get("images"):
                     entry["images"] = [img["base64"] for img in m["images"] if img.get("base64")]
                 ollama_msgs.append(entry)
-            resp = requests.post(
+            resp = _ollama_http().post(
                 f"{base_url}/api/chat",
-                json={"model": model, "messages": ollama_msgs, "stream": False},
-                proxies=NO_PROXY_OVERRIDES,
+                json={"model": model, "messages": ollama_msgs, "stream": False, **_ollama_options(ollama_msgs, model)},
                 timeout=(5, timeout),
             )
             resp.raise_for_status()
             text = resp.json().get("message", {}).get("content", "").strip()
         else:
-            resp = requests.post(
+            resp = _ollama_http().post(
                 f"{base_url}/api/generate",
-                json={"model": model, "prompt": prompt, "stream": False},
-                proxies=NO_PROXY_OVERRIDES,
+                json={"model": model, "prompt": prompt, "stream": False, **_ollama_options(prompt, model)},
                 timeout=(5, timeout),
             )
             resp.raise_for_status()
@@ -919,23 +967,35 @@ def stream_generate(
                 entry["images"] = [img["base64"] for img in m["images"] if img.get("base64")]
             ollama_msgs.append(entry)
         try:
-            with requests.post(
+            with _ollama_http().post(
                 f"{base_url}/api/chat",
-                json={"model": chosen_model, "messages": ollama_msgs, "stream": True},
+                json={"model": chosen_model, "messages": ollama_msgs, "stream": True, **_ollama_options(ollama_msgs, chosen_model)},
                 stream=True,
-                proxies=NO_PROXY_OVERRIDES,
                 timeout=(5, req_timeout),
             ) as resp:
                 resp.raise_for_status()
                 for raw_line in resp.iter_lines(decode_unicode=True):
                     if not raw_line:
                         continue
-                    chunk = json.loads(raw_line)
+                    try:
+                        chunk = json.loads(raw_line)
+                    except json.JSONDecodeError as exc:
+                        raise LLMUnavailableError(f"Ollama returned malformed stream data: {exc}")
+                    if chunk.get("error"):
+                        # In-band errors (model not found, out of memory, ...) used to be ignored
+                        raise LLMUnavailableError(f"Ollama error: {chunk.get('error')}")
                     delta = chunk.get("message", {}).get("content") or ""
                     if delta:
                         full_parts.append(delta)
                         yield {"type": "token", "delta": delta, "provider": target_provider, "model": chosen_model}
                     if chunk.get("done"):
+                        ollama_metrics = {
+                            k: chunk.get(k)
+                            for k in ("load_duration", "prompt_eval_count", "prompt_eval_duration", "eval_count", "eval_duration", "total_duration")
+                            if chunk.get(k) is not None
+                        }
+                        if ollama_metrics:
+                            logger.info("ollama_stream_metrics model=%s %s", chosen_model, ollama_metrics)
                         break
         except requests.RequestException as e:
             raise LLMUnavailableError(f"Ollama streaming error: {e}")

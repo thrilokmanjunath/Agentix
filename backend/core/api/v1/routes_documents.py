@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -88,6 +90,18 @@ def _serialize_doc_summary(doc: DocumentRecord, job: Optional[DocumentJob]) -> D
     }
 
 
+import threading as _threading
+
+# One document (OCR/parse/index) job at a time: PaddleOCR + PDF rasterisation
+# are memory-heavy, and concurrent jobs were unbounded before.
+_DOC_JOB_SLOTS = _threading.BoundedSemaphore(int(os.getenv("AGENTIX_DOC_JOB_CONCURRENCY", "1")))
+
+
+def _run_document_job_bounded(job_id: str):
+    with _DOC_JOB_SLOTS:
+        return process_document_job(job_id)
+
+
 @router.post("/upload", response_model=BaseResponse)
 async def upload_document_endpoint(
     background_tasks: BackgroundTasks,
@@ -96,7 +110,13 @@ async def upload_document_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    raw = await file.read()
+    from core.documents.parsers import MAX_DOCUMENT_BYTES
+
+    # Read at most limit+1 bytes: an oversized upload is rejected without
+    # buffering the whole thing in memory.
+    raw = await file.read(MAX_DOCUMENT_BYTES + 1)
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds 100 MB maximum document size.")
     try:
         doc, job = create_document_and_job(
             db,
@@ -113,7 +133,7 @@ async def upload_document_endpoint(
         doc = db.query(DocumentRecord).filter_by(id=doc.id).first() or doc
         job = db.query(DocumentJob).filter_by(id=job.id).first() or job
     else:
-        background_tasks.add_task(process_document_job, job.id)
+        background_tasks.add_task(_run_document_job_bounded, job.id)
 
     return BaseResponse(
         status="success",
