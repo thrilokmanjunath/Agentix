@@ -2,7 +2,7 @@
 
 **Base:** `main@2cd4ab8` (v1.0.4).
 
-**Where the work lives:** a local working copy only, as instructed. Nothing has been committed or pushed to your repository, and the shipped DMG is untouched. The work is in 6 local commits, plus the doc set in `docs/engineering/`.
+**Where the work lives:** a local working copy only, as instructed. Nothing has been committed or pushed to your repository, and the shipped DMG is untouched. The work is in 7 local commits, plus the doc set in `docs/engineering/`.
 
 **Status legend:**
 
