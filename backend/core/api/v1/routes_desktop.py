@@ -325,12 +325,30 @@ def complete_owner_recovery(req: RecoveryCompleteRequest, db: Session = Depends(
         raise invalid
     owner.hashed_password = get_password_hash(req.new_password)
     owner.is_active = True
+    owner.two_factor_enabled = False
+    owner.two_factor_secret_encrypted = None
+    owner.two_factor_confirmed_at = None
+    owner.last_totp_time_step = None
+    owner.password_reset_token_hash = None
+    owner.password_reset_expires_at = None
     db.commit()
     revoke_user_sessions(db, owner.id)
     try:
         path.unlink()
     except OSError:
         path.write_text("used\n", encoding="utf-8")
+    try:
+        from core.auth.entitlements import record_audit_event
+        record_audit_event(
+            db,
+            actor_user_id=owner.id,
+            action="owner_recovery_completed",
+            target_user_id=owner.id,
+            detail="Owner password and 2FA reset via local recovery code",
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
     log_activity(db, owner.id, "Owner password reset via local recovery code", category="security")
     return {"status": "ok", "email": owner.email}
 
@@ -460,6 +478,11 @@ def update_desktop_user_settings(
         runtime_updates["inference_mode"] = norm_mode
     if req.ollamaBaseUrl:
         clean_url = req.ollamaBaseUrl.strip()
+        try:
+            from core.services.llm_service import _validate_local_endpoint
+            _validate_local_endpoint(clean_url)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid Ollama base URL: {exc}")
         extra["ollamaBaseUrl"] = clean_url
         runtime_updates["ollama_base_url"] = clean_url
     if req.webhookEndpoint is not None:
@@ -469,7 +492,8 @@ def update_desktop_user_settings(
     us.openai_api_key = None  # Explicitly clear legacy column; secrets reside solely in OS Keychain
     db.commit()
 
-    if runtime_updates:
+    # Only administrators may propagate runtime-wide AI endpoint / mode defaults.
+    if runtime_updates and is_admin_role(current_user.role):
         try:
             save_runtime_ai_config(runtime_updates)
         except Exception:
@@ -521,10 +545,14 @@ def desktop_dashboard_overview(current_user: User = Depends(get_current_user), d
     act_q = db.query(ActivityEntry)
 
     if not is_admin:
-        ds_q = ds_q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+        if current_user.id in PLACEHOLDER_USER_IDS:
+            ds_q = ds_q.filter(Dataset.owner_id.in_(PLACEHOLDER_USER_IDS))
+            run_q = run_q.filter(WorkflowRun.owner_id.in_(PLACEHOLDER_USER_IDS))
+        else:
+            ds_q = ds_q.filter(Dataset.owner_id == current_user.id)
+            run_q = run_q.filter(WorkflowRun.owner_id == current_user.id)
         doc_q = doc_q.filter(DocumentRecord.owner_id == current_user.id)
         rep_q = rep_q.filter(DocumentReport.owner_id == current_user.id)
-        run_q = run_q.filter(WorkflowRun.owner_id.in_([current_user.id, "guest_user", "default-user"]))
         act_q = act_q.filter(ActivityEntry.owner_id == current_user.id)
 
     datasets = ds_q.order_by(Dataset.created_at.desc()).limit(10).all()
@@ -735,7 +763,7 @@ def system_diagnostics(current_user: User = Depends(get_current_admin), db: Sess
         "backend": {
             "pid": os.getpid(),
             "uptime_seconds": round(time.time() - START_TIME, 1),
-            "version": "1.0.0",
+            "version": "1.2.0",
             "desktop_mode": os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true",
             "data_dir": str(get_data_root()),
             "logs_dir": str(get_logs_dir()),

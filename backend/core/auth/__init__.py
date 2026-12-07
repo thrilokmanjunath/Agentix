@@ -7,7 +7,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from core.repositories.database import get_db
 from core.models.models import User
-from core.context import current_user_id
+from core.context import current_user_id, current_user_role
 import os
 
 # Fail-closed by default: the dev-only bypass/secret below only ever apply when
@@ -32,8 +32,8 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/v1/auth/login", auto_error=Fa
 # ---------------------------------------------------------------------------
 # owner > admin > user. "guest" is an internal placeholder row, never a login.
 # Legacy RBAC roles (analyst / data_scientist / viewer) keep user-level access.
-ROLE_RANK = {"guest": 0, "viewer": 1, "analyst": 1, "data_scientist": 1, "user": 1, "admin": 2, "owner": 3}
-ASSIGNABLE_ROLES = ("user", "admin")  # "owner" is only ever assigned by bootstrap / migration
+ROLE_RANK = {"guest": 0, "viewer": 1, "analyst": 1, "data_scientist": 1, "user": 1, "pro": 1, "admin": 2, "owner": 3}
+ASSIGNABLE_ROLES = ("user", "pro", "admin")  # "owner" is only ever assigned by bootstrap / migration
 PLACEHOLDER_USER_IDS = ("guest_user", "default-user")
 
 
@@ -200,6 +200,7 @@ def get_current_user(token: Optional[str] = Depends(oauth2_scheme), db: Session 
 
 def set_user_context(user: User = Depends(get_current_user)):
     current_user_id.set(user.id)
+    current_user_role.set(user.role or "user")
     return user
 
 def get_current_admin(current_user: User = Depends(get_current_user)):
@@ -211,28 +212,55 @@ def get_current_admin(current_user: User = Depends(get_current_user)):
 # ---------------------------------------------------------------------------
 # Granular RBAC & OAuth 2.0 / OIDC Compatibility Layer (Layer 5)
 # ---------------------------------------------------------------------------
-from core.auth.rbac import Role, Permission, has_permission, get_user_permissions  # noqa: E402
-
-
-def require_permission(permission: "Permission | str"):
-    """FastAPI dependency enforcing granular RBAC permissions."""
-    def dependency(current_user: User = Depends(get_current_user)) -> User:
-        if not has_permission(current_user.role, permission):
-            perm_str = permission.value if hasattr(permission, "value") else str(permission)
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Permission denied: user role '{current_user.role}' lacks '{perm_str}'.",
-            )
-        return current_user
-    return dependency
+from core.auth.rbac import (  # noqa: E402
+    Role,
+    Permission,
+    has_permission,
+    get_user_permissions,
+    require_permission,
+)
 
 
 def introspect_token(token: str) -> dict:
     """RFC 7662 OAuth 2.0 / OIDC Token Introspection endpoint helper."""
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("type") in {"2fa_ticket", "password_reset"}:
+            return {"active": False}
         user_id = payload.get("sub")
+        if not user_id:
+            return {"active": False}
         role = payload.get("role", "viewer")
+
+        # Check database session / account revocation when present
+        session_id = payload.get("sid")
+        try:
+            from core.repositories.database import SessionLocal
+            from core.models.models import UserSession
+
+            with SessionLocal() as db:
+                db_user = db.query(User).filter(User.id == user_id).first()
+                if db_user is not None:
+                    if not db_user.is_active:
+                        return {"active": False}
+                    role = db_user.role
+                    if not session_id and getattr(db_user, "tokens_valid_after", None):
+                        issued = payload.get("iat")
+                        cutoff = int(db_user.tokens_valid_after.replace(tzinfo=timezone.utc).timestamp())
+                        if issued is None or float(issued) < cutoff:
+                            return {"active": False}
+                if session_id:
+                    sess = db.query(UserSession).filter(UserSession.id == session_id).first()
+                    if (
+                        sess is None
+                        or sess.user_id != user_id
+                        or sess.revoked
+                        or (sess.expires_at is not None and sess.expires_at < _utc_naive_now())
+                    ):
+                        return {"active": False}
+        except Exception as exc:
+            logger.debug("Token introspection DB check skipped/failed: %s", exc)
+
         perms = payload.get("permissions") or get_user_permissions(role)
         return {
             "active": True,

@@ -5,8 +5,11 @@ from core.models.models import User
 
 
 class Role(str, Enum):
+    OWNER = "owner"
     ADMIN = "admin"
     DATA_SCIENTIST = "data_scientist"
+    PRO_CUSTOMER = "pro"
+    USER = "user"
     ANALYST = "analyst"
     VIEWER = "viewer"
 
@@ -49,15 +52,16 @@ ROLE_PERMISSIONS: dict[str, Set[str]] = {
 }
 
 
-# Identity v2 roles: owner inherits admin; plain "user" gets data-scientist level
-# access to their own resources (ownership is enforced per-route).
-ROLE_PERMISSIONS["owner"] = set(ROLE_PERMISSIONS[Role.ADMIN.value])
-ROLE_PERMISSIONS["user"] = set(ROLE_PERMISSIONS[Role.DATA_SCIENTIST.value])
+# Identity v2 roles: owner inherits admin; plain "user" and "pro" customer
+# receive non-admin analytical permissions scoped to their own resources.
+ROLE_PERMISSIONS[Role.OWNER.value] = set(ROLE_PERMISSIONS[Role.ADMIN.value])
+ROLE_PERMISSIONS[Role.USER.value] = set(ROLE_PERMISSIONS[Role.DATA_SCIENTIST.value]) | {Permission.DATASET_DELETE.value}
+ROLE_PERMISSIONS[Role.PRO_CUSTOMER.value] = set(ROLE_PERMISSIONS[Role.DATA_SCIENTIST.value]) | {Permission.DATASET_DELETE.value}
 
 
 def get_user_permissions(role: str) -> List[str]:
-    clean_role = (role or "viewer").lower()
-    perms = ROLE_PERMISSIONS.get(clean_role, ROLE_PERMISSIONS[Role.VIEWER.value])
+    clean_role = (role or "").strip().lower()
+    perms = ROLE_PERMISSIONS.get(clean_role, set())
     return sorted(list(perms))
 
 

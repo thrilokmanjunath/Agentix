@@ -37,8 +37,6 @@ class DataService:
         scoped_key = f"{uid}:{name}"
         stored = dict(data)
         self._datasets[scoped_key] = stored
-        # Also store bare name as fallback for legacy tests
-        self._datasets[name] = stored
         self._persist(name, data, user_id=uid)
 
     def get_dataset(self, name: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -46,13 +44,10 @@ class DataService:
         scoped_key = f"{uid}:{name}"
         if scoped_key in self._datasets:
             return self._datasets[scoped_key]
-        if name in self._datasets:
-            return self._datasets[name]
             
         hydrated = self._hydrate(name, user_id=uid)
         if hydrated is not None:
             self._datasets[scoped_key] = hydrated
-            self._datasets[name] = hydrated
         return hydrated
 
     def _persist(self, name: str, data: Dict[str, Any], user_id: Optional[str] = None) -> None:
@@ -62,13 +57,12 @@ class DataService:
         uid = self._resolve_user_id(user_id)
         db = SessionLocal()
         try:
-            # Query scoped to owner_id if possible
+            # Strictly scope persistence to owner_id; never mutate another tenant's dataset.
             query = db.query(Dataset).filter_by(name=name)
-            if uid and uid != "guest_user":
-                scoped = query.filter_by(owner_id=uid).order_by(Dataset.created_at.desc()).first()
-                dataset = scoped if scoped else query.order_by(Dataset.created_at.desc()).first()
+            if uid and uid not in ("guest_user", "default", "default-user"):
+                dataset = query.filter_by(owner_id=uid).order_by(Dataset.created_at.desc()).first()
             else:
-                dataset = query.order_by(Dataset.created_at.desc()).first()
+                dataset = query.filter(Dataset.owner_id.in_(["guest_user", "default", "default-user"])).order_by(Dataset.created_at.desc()).first()
 
             if not dataset:
                 return
@@ -100,11 +94,10 @@ class DataService:
         db = SessionLocal()
         try:
             query = db.query(Dataset).filter_by(name=name).filter(Dataset.parquet_path.isnot(None))
-            if uid and uid != "guest_user":
-                scoped = query.filter_by(owner_id=uid).order_by(Dataset.created_at.desc()).first()
-                dataset = scoped if scoped else query.order_by(Dataset.created_at.desc()).first()
+            if uid and uid not in ("guest_user", "default", "default-user"):
+                dataset = query.filter_by(owner_id=uid).order_by(Dataset.created_at.desc()).first()
             else:
-                dataset = query.order_by(Dataset.created_at.desc()).first()
+                dataset = query.filter(Dataset.owner_id.in_(["guest_user", "default", "default-user"])).order_by(Dataset.created_at.desc()).first()
 
             if not dataset:
                 return None

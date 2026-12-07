@@ -187,7 +187,9 @@ class PipelineOrchestrator:
             
         run.status = "running"
         self.db.commit()
-        
+
+        from core.context import current_user_id
+        _uid_tok = current_user_id.set(run.owner_id or "guest_user")
         current_input = global_input
 
         # Dynamically route using Hardware Intelligence Engine, based on the real
@@ -244,6 +246,7 @@ class PipelineOrchestrator:
             logger.error(f"Pipeline {run_id} halted unexpectedly: {str(e)}")
             return {"status": "failed", "run_id": run_id, "error": str(e)}
         finally:
+            current_user_id.reset(_uid_tok)
             self.db.close()
 
     def _mark_cancelled(self, run_id: str) -> None:

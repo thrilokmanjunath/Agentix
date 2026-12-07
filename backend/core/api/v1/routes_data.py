@@ -8,7 +8,8 @@ from typing import Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, File, UploadFile, HTTPException, Form, BackgroundTasks, Depends
 from core.context import current_user_id
-from core.auth import get_current_user, is_admin_role
+from core.auth import get_current_user, is_admin_role, require_permission, PLACEHOLDER_USER_IDS
+from core.auth.rbac import Permission
 from core.models.models import User
 from core.paths import get_temp_uploads_dir, is_safe_subpath
 from pathlib import Path
@@ -190,8 +191,20 @@ def sweep_stale_upload_sessions(now: Optional[float] = None) -> int:
     return removed
 
 
+def _assert_upload_owner(meta: Optional[dict], current_user: User) -> dict:
+    if not meta:
+        raise HTTPException(status_code=404, detail="Upload session not found or expired.")
+    owner_id = meta.get("owner_id")
+    if owner_id and owner_id != current_user.id and not is_admin_role(current_user.role):
+        raise HTTPException(status_code=403, detail="Forbidden: upload session belongs to another user.")
+    return meta
+
+
 @router.post("/upload/init")
-def upload_init(req: UploadInitReq):
+def upload_init(
+    req: UploadInitReq,
+    current_user: User = Depends(require_permission(Permission.DATASET_WRITE)),
+):
     import shutil
 
     ext = os.path.splitext(req.file_name)[1].lower()
@@ -225,6 +238,7 @@ def upload_init(req: UploadInitReq):
     os.makedirs(session_dir, exist_ok=True)
     meta = {
         "version": 2 if req.chunk_size else 1,
+        "owner_id": current_user.id,
         "file_name": req.file_name,
         "total_size": req.total_size,
         "total_chunks": req.total_chunks,
@@ -241,10 +255,13 @@ def upload_init(req: UploadInitReq):
 
 
 @router.get("/upload/{upload_id}/status")
-def upload_status(upload_id: str):
+def upload_status(
+    upload_id: str,
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
+):
     """Resume support: which chunks have been durably received."""
     session_dir = _session_dir(upload_id)
-    meta = _load_session(session_dir) or {}
+    meta = _assert_upload_owner(_load_session(session_dir), current_user)
     if meta.get("version") == 2:
         received = sorted(_received_indices(session_dir))
     else:
@@ -264,11 +281,12 @@ async def upload_chunk(
     upload_id: str = Form(...),
     chunk_index: int = Form(...),
     chunk_sha256: Optional[str] = Form(None),
+    current_user: User = Depends(require_permission(Permission.DATASET_WRITE)),
 ):
     if chunk_index < 0:
         raise HTTPException(status_code=400, detail="Invalid upload ID or chunk index.")
     session_dir = _session_dir(upload_id)
-    meta = _load_session(session_dir) or {"version": 1}
+    meta = _assert_upload_owner(_load_session(session_dir), current_user)
 
     content = await chunk.read(MAX_CHUNK_BYTES + 1)
     if len(content) > MAX_CHUNK_BYTES:
@@ -310,13 +328,15 @@ async def upload_chunk(
 def upload_complete(
     req: UploadCompleteReq,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission(Permission.DATASET_WRITE)),
 ):
+    current_user_id.set(current_user.id)
     user_id = current_user.id
     # Strict validation BEFORE any filesystem operation: "", "." or an absolute
     # Windows path previously resolved to the shared upload root (or outside
     # it) and the cleanup rmtree below would delete it.
     upload_dir = _session_dir(req.upload_id)
+    meta = _assert_upload_owner(_load_session(upload_dir), current_user)
         
     safe_file_name = sanitize_filename(req.file_name)
     unique_dataset_name = f"{req.upload_id}_{safe_file_name}"
@@ -330,7 +350,6 @@ def upload_complete(
     # total_size=100 bytes then uploading 3 real ~5MB chunks (14.4MB) was
     # previously accepted with no rejection. Enforce the real limit against the
     # actual bytes being written here, not the declared intent.
-    meta = _load_session(upload_dir) or {"version": 1}
     if meta.get("version") == 2:
         received = _received_indices(upload_dir)
         missing = [i for i in range(int(meta["total_chunks"])) if i not in received]
@@ -421,7 +440,7 @@ def upload_complete(
 
 @router.get("/list")
 @router.get("")
-def list_datasets_endpoint(current_user: User = Depends(get_current_user)):
+def list_datasets_endpoint(current_user: User = Depends(require_permission(Permission.DATASET_READ))):
     """List datasets owned by the current operator (or all for admin)."""
     from core.repositories.database import SessionLocal
     from core.models.models import Dataset
@@ -430,7 +449,10 @@ def list_datasets_endpoint(current_user: User = Depends(get_current_user)):
     try:
         q = db.query(Dataset)
         if not is_admin_role(current_user.role):
-            q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+            if current_user.id in PLACEHOLDER_USER_IDS:
+                q = q.filter(Dataset.owner_id.in_(PLACEHOLDER_USER_IDS))
+            else:
+                q = q.filter(Dataset.owner_id == current_user.id)
         rows = q.order_by(Dataset.created_at.desc()).limit(100).all()
         return {
             "status": "success",
@@ -457,7 +479,7 @@ def preview_dataset_endpoint(
     dataset_name: str,
     limit: int = 20,
     offset: int = 0,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
 ):
     """Return a window of rows plus schema and true counts without loading the dataset.
 
@@ -474,7 +496,10 @@ def preview_dataset_endpoint(
     try:
         q = db.query(Dataset).filter_by(name=dataset_name)
         if not is_admin_role(current_user.role):
-            q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+            if current_user.id in PLACEHOLDER_USER_IDS:
+                q = q.filter(Dataset.owner_id.in_(PLACEHOLDER_USER_IDS))
+            else:
+                q = q.filter(Dataset.owner_id == current_user.id)
         ds = q.order_by(Dataset.created_at.desc()).first()
         if not ds:
             raise HTTPException(status_code=404, detail="Dataset not found")
@@ -530,7 +555,7 @@ class TargetColumnUpdate(BaseModel):
 def update_dataset_target_endpoint(
     dataset_name: str,
     req: TargetColumnUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission(Permission.DATASET_WRITE)),
 ):
     from core.repositories.database import SessionLocal
     from core.models.models import Dataset
@@ -539,7 +564,10 @@ def update_dataset_target_endpoint(
     try:
         q = db.query(Dataset).filter_by(name=dataset_name)
         if not is_admin_role(current_user.role):
-            q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+            if current_user.id in PLACEHOLDER_USER_IDS:
+                q = q.filter(Dataset.owner_id.in_(PLACEHOLDER_USER_IDS))
+            else:
+                q = q.filter(Dataset.owner_id == current_user.id)
         ds = q.order_by(Dataset.created_at.desc()).first()
         if not ds:
             raise HTTPException(status_code=404, detail="Dataset not found")
@@ -551,7 +579,10 @@ def update_dataset_target_endpoint(
 
 
 @router.delete("/{dataset_name}")
-def delete_dataset_endpoint(dataset_name: str, current_user: User = Depends(get_current_user)):
+def delete_dataset_endpoint(
+    dataset_name: str,
+    current_user: User = Depends(require_permission(Permission.DATASET_DELETE)),
+):
     from core.repositories.database import SessionLocal
     from core.models.models import Dataset
     from core.paths import get_datasets_dir
@@ -560,7 +591,10 @@ def delete_dataset_endpoint(dataset_name: str, current_user: User = Depends(get_
     try:
         q = db.query(Dataset).filter_by(name=dataset_name)
         if not is_admin_role(current_user.role):
-            q = q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+            if current_user.id in PLACEHOLDER_USER_IDS:
+                q = q.filter(Dataset.owner_id.in_(PLACEHOLDER_USER_IDS))
+            else:
+                q = q.filter(Dataset.owner_id == current_user.id)
         ds = q.order_by(Dataset.created_at.desc()).first()
         if not ds:
             raise HTTPException(status_code=404, detail="Dataset not found")

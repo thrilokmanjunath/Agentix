@@ -9,9 +9,9 @@ import hashlib
 from typing import Dict, Any, Optional, List
 from fastapi import WebSocket
 
-logger = logging.getLogger("agentix_v2")
+from core.auth import SECRET_KEY
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY") or os.getenv("JWT_SECRET") or "super-secret-agentix-key-2026"
+logger = logging.getLogger("agentix_v2")
 TOKEN_EXPIRY_SECONDS = 3600  # 1 hour pairing window
 
 

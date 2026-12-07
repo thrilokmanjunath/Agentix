@@ -93,7 +93,7 @@ def migrate_identity_engine(
     if not need:
         # report the current owner for visibility
         with engine.connect() as conn:
-            row = conn.execute(text("SELECT id FROM users WHERE role='owner' ORDER BY created_at LIMIT 1")).first()
+            row = conn.execute(text("SELECT id FROM users WHERE role='owner' AND is_active=1 ORDER BY created_at LIMIT 1")).first()
             report["owner_id"] = row[0] if row else None
         return report
 

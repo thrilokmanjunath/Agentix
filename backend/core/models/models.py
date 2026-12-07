@@ -29,6 +29,14 @@ class User(Base):
     two_factor_enabled = Column(Boolean, default=False, nullable=False)
     two_factor_secret_encrypted = Column(String, nullable=True)
     two_factor_confirmed_at = Column(DateTime, nullable=True)
+    last_totp_time_step = Column(Integer, nullable=True)
+
+    # Centralized Entitlement & Account Recovery
+    entitlement_tier = Column(String, default="standard", nullable=False)  # standard | pro | admin | owner
+    company_account_id = Column(String, nullable=True, index=True)
+    email_verified = Column(Boolean, default=False, nullable=False)
+    password_reset_token_hash = Column(String, nullable=True, index=True)
+    password_reset_expires_at = Column(DateTime, nullable=True)
 
     datasets = relationship("Dataset", back_populates="owner", cascade="all, delete-orphan")
     settings = relationship("UserSettings", back_populates="owner", uselist=False, cascade="all, delete-orphan")
@@ -205,6 +213,8 @@ class DocumentRecord(Base):
     __tablename__ = "documents"
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     owner_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    batch_id = Column(String, nullable=True, index=True)
+    tenant_id = Column(String, nullable=True, index=True)
     filename = Column(String, nullable=False)
     file_ext = Column(String, nullable=False)
     mime_type = Column(String, nullable=False)
@@ -290,6 +300,46 @@ class NotificationItem(Base):
     message = Column(Text, nullable=False)
     severity = Column(String, default="info")
     read = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=_utc_now)
+
+
+class DocumentBatch(Base):
+    __tablename__ = "document_batches"
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="queued")  # queued | running | completed | partial_failure | failed
+    total_files = Column(Integer, nullable=False, default=0)
+    completed_files = Column(Integer, nullable=False, default=0)
+    failed_files = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=_utc_now)
+    updated_at = Column(DateTime, default=_utc_now, onupdate=_utc_now)
+
+
+class EntitlementEntry(Base):
+    __tablename__ = "entitlement_registry"
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    company_account_id = Column(String, unique=True, index=True, nullable=False)
+    account_email = Column(String, nullable=True, index=True)
+    entitlement_type = Column(String, nullable=False, default="pro_customer")  # admin | pro_customer
+    status = Column(String, nullable=False, default="active")  # active | suspended | revoked
+    assigned_user_id = Column(String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    source = Column(String, nullable=False, default="company_registry")
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=_utc_now)
+    updated_at = Column(DateTime, default=_utc_now, onupdate=_utc_now)
+
+
+class EntitlementAuditLog(Base):
+    __tablename__ = "entitlement_audit_logs"
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    actor_user_id = Column(String, nullable=True, index=True)
+    target_user_id = Column(String, nullable=True, index=True)
+    company_account_id = Column(String, nullable=True, index=True)
+    action = Column(String, nullable=False)
+    before_state = Column(Text, nullable=True)
+    after_state = Column(Text, nullable=True)
+    detail = Column(Text, nullable=True)
     created_at = Column(DateTime, default=_utc_now)
 
 

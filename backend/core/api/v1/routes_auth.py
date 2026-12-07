@@ -2,6 +2,10 @@ import re
 import os
 import time
 import hashlib
+import secrets
+import threading
+import smtplib
+from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Header
@@ -23,6 +27,7 @@ from core.auth import (
     MIN_PASSWORD_LENGTH,
     oauth2_scheme,
 )
+from core.auth.entitlements import get_user_entitlement_summary, record_audit_event
 from core.auth.crypto import encrypt_secret, decrypt_secret
 from core.auth.totp import (
     generate_totp_secret,
@@ -84,6 +89,113 @@ class TwoFactorDisableRequest(BaseModel):
 class RevokeSessionRequest(BaseModel):
     session_id: Optional[str] = None
     revoke_all_others: Optional[bool] = False
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str = Field(..., min_length=8)
+
+
+_AUTH_LOCK = threading.Lock()
+_2FA_FAILED_ATTEMPTS: Dict[str, List[float]] = {}
+_FORGOT_PW_RATE: Dict[str, List[float]] = {}
+
+
+def _check_forgot_rate_limit(key: str, max_attempts: int = 5, window_sec: int = 900) -> bool:
+    now = time.time()
+    with _AUTH_LOCK:
+        recent = [t for t in _FORGOT_PW_RATE.get(key, []) if now - t < window_sec]
+        if len(recent) >= max_attempts:
+            _FORGOT_PW_RATE[key] = recent
+            return False
+        recent.append(now)
+        _FORGOT_PW_RATE[key] = recent
+        return True
+
+
+def _check_2fa_ticket_attempts(ticket: str, max_attempts: int = 5) -> None:
+    ticket_key = hashlib.sha256(ticket.encode("utf-8")).hexdigest()
+    now = time.time()
+    with _AUTH_LOCK:
+        recent = [t for t in _2FA_FAILED_ATTEMPTS.get(ticket_key, []) if now - t < 600]
+        _2FA_FAILED_ATTEMPTS[ticket_key] = recent
+        if len(recent) >= max_attempts:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed 2FA verification attempts. Please sign in again.",
+            )
+
+
+def _record_2fa_failure(ticket: str) -> None:
+    ticket_key = hashlib.sha256(ticket.encode("utf-8")).hexdigest()
+    with _AUTH_LOCK:
+        _2FA_FAILED_ATTEMPTS.setdefault(ticket_key, []).append(time.time())
+
+
+def _clear_2fa_failures(ticket: str) -> None:
+    ticket_key = hashlib.sha256(ticket.encode("utf-8")).hexdigest()
+    with _AUTH_LOCK:
+        _2FA_FAILED_ATTEMPTS.pop(ticket_key, None)
+
+
+def send_password_reset_email(email: str, reset_token: str, expires_minutes: int = 15) -> bool:
+    """Send password reset instructions via configured SMTP or Resend if available."""
+    app_url = (os.getenv("NEXTAUTH_URL") or os.getenv("AGENTIX_WEB_URL") or "http://127.0.0.1:3000").rstrip("/")
+    reset_link = f"{app_url}/login?reset_token={reset_token}"
+    resend_key = os.getenv("RESEND_API_KEY", "").strip()
+    email_from = os.getenv("EMAIL_FROM", "").strip()
+    if resend_key and email_from:
+        try:
+            import requests
+            resp = requests.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                json={
+                    "from": email_from,
+                    "to": [email],
+                    "subject": "Agentix Password Reset Request",
+                    "text": (
+                        f"A password reset was requested for your Agentix account.\n\n"
+                        f"Reset link (valid for {expires_minutes} minutes): {reset_link}\n"
+                        f"If you did not request this, you can safely ignore this email."
+                    ),
+                },
+                timeout=10,
+            )
+            return resp.status_code < 300
+        except Exception:
+            return False
+
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    if smtp_host and email_from:
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = "Agentix Password Reset Request"
+            msg["From"] = email_from
+            msg["To"] = email
+            msg.set_content(
+                f"A password reset was requested for your Agentix account.\n\n"
+                f"Reset link (valid for {expires_minutes} minutes): {reset_link}\n"
+                f"If you did not request this, you can safely ignore this email."
+            )
+            smtp_port = int(os.getenv("SMTP_PORT", "587"))
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+                if os.getenv("SMTP_TLS", "true").lower() == "true":
+                    server.starttls()
+                smtp_user = os.getenv("SMTP_USER", "").strip()
+                smtp_pass = os.getenv("SMTP_PASSWORD", "").strip()
+                if smtp_user and smtp_pass:
+                    server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+            return True
+        except Exception:
+            return False
+
+    return False
 
 # ---------------------------------------------------------------------------
 # Ticket & Session Helpers
@@ -184,7 +296,7 @@ def current_session_id(token: Optional[str]) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 @router.post("/register", response_model=Token)
-def register(user: UserCreate, db: Session = Depends(get_db)):
+def register(user: UserCreate, request: Request, db: Session = Depends(get_db)):
     clean_email = user.email.strip().lower()
     if not EMAIL_REGEX.match(clean_email):
         raise HTTPException(
@@ -206,6 +318,8 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
         full_name=clean_name,
         hashed_password=hashed_password,
         role="user",
+        entitlement_tier="standard",
+        email_verified=False,
         onboarding_completed=True,
     )
     db.add(db_user)
@@ -218,8 +332,21 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
         db.commit()
     except Exception:
         db.rollback()
+
+    try:
+        record_audit_event(
+            db,
+            actor_user_id=db_user.id,
+            action="account_created",
+            target_user_id=db_user.id,
+            after_state={"email": db_user.email, "role": db_user.role, "entitlement_tier": db_user.entitlement_tier},
+            detail="Self-service registration",
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
     
-    access_token = issue_session_token(db, db_user)
+    access_token = issue_session_token(db, db_user, request=request)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -228,11 +355,12 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
             "email": db_user.email,
             "role": db_user.role,
             "full_name": db_user.full_name,
+            "entitlement": get_user_entitlement_summary(db_user),
         },
     }
 
 @router.post("/login", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     clean_email = form_data.username.strip().lower()
     user = db.query(User).filter(User.email == clean_email).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
@@ -254,7 +382,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
             "token_type": "bearer",
         }
 
-    access_token = issue_session_token(db, user)
+    access_token = issue_session_token(db, user, request=request)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -263,11 +391,13 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
             "email": user.email,
             "role": user.role,
             "full_name": user.full_name,
+            "entitlement": get_user_entitlement_summary(user),
         },
     }
 
 @router.post("/refresh", response_model=Token)
 def refresh_token(
+    request: Request,
     current_user: User = Depends(get_current_user),
     token: Optional[str] = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
@@ -276,7 +406,7 @@ def refresh_token(
     if not current_user.is_active:
         raise HTTPException(status_code=403, detail="Inactive user account")
     old_sid = current_session_id(token)
-    access_token = issue_session_token(db, current_user)
+    access_token = issue_session_token(db, current_user, request=request)
     if old_sid:
         db.query(UserSession).filter(UserSession.id == old_sid).update({"revoked": True})
         db.commit()
@@ -288,7 +418,108 @@ def refresh_token(
             "email": current_user.email,
             "role": current_user.role,
             "full_name": current_user.full_name,
+            "entitlement": get_user_entitlement_summary(current_user),
         },
+    }
+
+
+@router.post("/forgot-password")
+def forgot_password(
+    req: ForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Enumeration-resistant forgot-password request issuing single-use hashed token."""
+    clean_email = (req.email or "").strip().lower()
+    client_ip = getattr(request.client, "host", None) or "unknown"
+    generic_msg = {
+        "success": True,
+        "message": "If an account exists for that email address, password reset instructions have been issued.",
+    }
+    if not EMAIL_REGEX.match(clean_email):
+        return generic_msg
+
+    if not _check_forgot_rate_limit(f"ip:{client_ip}") or not _check_forgot_rate_limit(f"email:{clean_email}"):
+        return generic_msg
+
+    user = db.query(User).filter(User.email == clean_email).first()
+    if not user or not user.is_active:
+        return generic_msg
+
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    user.password_reset_token_hash = token_hash
+    user.password_reset_expires_at = _utc_now() + timedelta(minutes=15)
+    db.commit()
+
+    delivered = send_password_reset_email(user.email, raw_token, expires_minutes=15)
+    try:
+        record_audit_event(
+            db,
+            actor_user_id=user.id,
+            action="password_reset_requested",
+            target_user_id=user.id,
+            detail=f"delivery={'email' if delivered else 'pending_unconfigured_mailer'}",
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
+    return generic_msg
+
+
+@router.post("/reset-password")
+def reset_password(
+    req: ResetPasswordRequest,
+    db: Session = Depends(get_db),
+):
+    """Complete password reset using a valid single-use reset token and revoke all sessions."""
+    raw_token = (req.token or "").strip()
+    if not raw_token:
+        raise HTTPException(status_code=400, detail="Reset token is required")
+    if len(req.new_password or "") < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters long",
+        )
+
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now = _utc_now()
+    user = (
+        db.query(User)
+        .filter(
+            User.password_reset_token_hash == token_hash,
+            User.password_reset_expires_at.isnot(None),
+        )
+        .first()
+    )
+    if not user or user.password_reset_expires_at < now:
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset token")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is suspended or inactive")
+
+    user.hashed_password = get_password_hash(req.new_password)
+    user.password_reset_token_hash = None
+    user.password_reset_expires_at = None
+    db.commit()
+
+    revoked = revoke_user_sessions(db, user.id)
+    try:
+        record_audit_event(
+            db,
+            actor_user_id=user.id,
+            action="password_reset_completed",
+            target_user_id=user.id,
+            after_state={"revoked_sessions": revoked},
+            detail="Self-service password reset completed",
+            commit=True,
+        )
+    except Exception:
+        db.rollback()
+
+    return {
+        "success": True,
+        "revoked_sessions": revoked,
+        "message": "Password updated successfully. All active sessions have been signed out.",
     }
 
 class ChangePasswordRequest(BaseModel):
@@ -345,6 +576,10 @@ def read_users_me(current_user: User = Depends(get_current_user)):
         "email": current_user.email,
         "full_name": current_user.full_name,
         "role": current_user.role,
+        "entitlement_tier": getattr(current_user, "entitlement_tier", "standard") or "standard",
+        "company_account_id": getattr(current_user, "company_account_id", None),
+        "email_verified": bool(getattr(current_user, "email_verified", False)),
+        "entitlement": get_user_entitlement_summary(current_user),
         "two_factor_enabled": current_user.two_factor_enabled,
         "onboarding_completed": bool(current_user.onboarding_completed),
     }
@@ -354,7 +589,7 @@ def read_users_me(current_user: User = Depends(get_current_user)):
 # ---------------------------------------------------------------------------
 
 @router.post("/google/verify", response_model=Token)
-def google_verify(req: GoogleVerifyRequest, db: Session = Depends(get_db)):
+def google_verify(req: GoogleVerifyRequest, request: Request, db: Session = Depends(get_db)):
     """Verify Google OIDC ID token cryptographically and resolve session or 2FA ticket."""
     raw_token = req.id_token or req.credential
     if not raw_token:
@@ -368,7 +603,10 @@ def google_verify(req: GoogleVerifyRequest, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(status_code=401, detail=str(e))
 
-    user, _ = resolve_or_create_google_user(db, claims)
+    try:
+        user, _ = resolve_or_create_google_user(db, claims)
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Inactive user account")
 
@@ -382,11 +620,17 @@ def google_verify(req: GoogleVerifyRequest, db: Session = Depends(get_db)):
             "token_type": "bearer",
         }
 
-    access_token = issue_session_token(db, user)
+    access_token = issue_session_token(db, user, request=request)
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": {"id": user.id, "email": user.email, "role": user.role, "full_name": user.full_name},
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "role": user.role,
+            "full_name": user.full_name,
+            "entitlement": get_user_entitlement_summary(user),
+        },
     }
 
 @router.get("/google/config")
@@ -423,6 +667,11 @@ def google_callback(code: str, db: Session = Depends(get_db)):
 @router.post("/2fa/setup")
 def setup_2fa(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Generate TOTP secret and QR code SVG for user enrollment."""
+    if current_user.two_factor_enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="Two-factor authentication is already enabled. Disable it first to re-enroll.",
+        )
     secret = generate_totp_secret()
     otpauth_uri = get_totp_uri(secret, current_user.email, issuer="Agentix")
     qr_svg = generate_qr_svg_data_uri(otpauth_uri)
@@ -481,38 +730,53 @@ def verify_setup_2fa(
     }
 
 @router.post("/2fa/challenge", response_model=Token)
-def challenge_2fa(req: TwoFactorChallengeRequest, db: Session = Depends(get_db)):
+def challenge_2fa(req: TwoFactorChallengeRequest, request: Request, db: Session = Depends(get_db)):
     """Resolve pending 2FA login challenge with 6-digit TOTP code."""
     payload = verify_2fa_ticket(req.ticket)
+    _check_2fa_ticket_attempts(req.ticket)
     user_id = payload.get("sub")
     user = db.query(User).filter(User.id == user_id).first()
     if not user or not user.two_factor_enabled or not user.two_factor_secret_encrypted:
         raise HTTPException(status_code=401, detail="User account not configured for 2FA")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Inactive user account")
 
     try:
         secret = decrypt_secret(user.two_factor_secret_encrypted)
     except Exception:
         raise HTTPException(status_code=500, detail="Failed to decrypt authentication secret")
 
-    is_valid, _ = verify_totp_code(secret, req.code)
+    is_valid, step = verify_totp_code(secret, req.code)
     if not is_valid:
+        _record_2fa_failure(req.ticket)
         raise HTTPException(status_code=401, detail="Invalid two-factor authentication code")
 
-    access_token = issue_session_token(db, user)
+    last_step = getattr(user, "last_totp_time_step", None)
+    if last_step is not None and step is not None and step <= last_step:
+        raise HTTPException(status_code=401, detail="This verification code has already been used. Wait for the next code.")
+
+    user.last_totp_time_step = step
+    db.commit()
+    _clear_2fa_failures(req.ticket)
+
+    access_token = issue_session_token(db, user, request=request)
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": {"id": user.id, "email": user.email, "role": user.role},
+        "user": {"id": user.id, "email": user.email, "role": user.role, "full_name": user.full_name},
     }
 
 @router.post("/2fa/backup", response_model=Token)
-def backup_2fa(req: TwoFactorBackupRequest, db: Session = Depends(get_db)):
+def backup_2fa(req: TwoFactorBackupRequest, request: Request, db: Session = Depends(get_db)):
     """Resolve pending 2FA login challenge with single-use recovery backup code."""
     payload = verify_2fa_ticket(req.ticket)
+    _check_2fa_ticket_attempts(req.ticket)
     user_id = payload.get("sub")
     user = db.query(User).filter(User.id == user_id).first()
     if not user or not user.two_factor_enabled:
         raise HTTPException(status_code=401, detail="2FA is not enabled for this user")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Inactive user account")
 
     code_hash = hash_backup_code(req.backup_code)
     recovery_code = (
@@ -525,17 +789,19 @@ def backup_2fa(req: TwoFactorBackupRequest, db: Session = Depends(get_db)):
         .first()
     )
     if not recovery_code:
+        _record_2fa_failure(req.ticket)
         raise HTTPException(status_code=401, detail="Invalid or already consumed backup code")
 
     recovery_code.used = True
     recovery_code.used_at = _utc_now()
     db.commit()
+    _clear_2fa_failures(req.ticket)
 
-    access_token = issue_session_token(db, user)
+    access_token = issue_session_token(db, user, request=request)
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": {"id": user.id, "email": user.email, "role": user.role},
+        "user": {"id": user.id, "email": user.email, "role": user.role, "full_name": user.full_name},
     }
 
 @router.post("/2fa/disable")
@@ -613,6 +879,7 @@ def list_sessions(current_user: User = Depends(get_current_user), db: Session = 
 @router.post("/sessions/revoke")
 def revoke_sessions(
     req: RevokeSessionRequest,
+    token: Optional[str] = Depends(oauth2_scheme),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -626,10 +893,7 @@ def revoke_sessions(
             session.revoked = True
             db.commit()
     elif req.revoke_all_others:
-        db.query(UserSession).filter(
-            UserSession.user_id == current_user.id,
-        ).update({"revoked": True})
-        db.commit()
+        revoke_user_sessions(db, current_user.id, keep_session_id=current_session_id(token))
 
     return {"success": True}
 
