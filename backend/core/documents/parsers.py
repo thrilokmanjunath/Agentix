@@ -23,6 +23,7 @@ SUPPORTED_DOC_EXTENSIONS = {
     ".jpeg",
     ".webp",
     ".txt",
+    ".md",
     ".csv",
     ".xlsx",
     ".docx",
@@ -68,6 +69,8 @@ def validate_document_upload(filename: str, raw: bytes) -> Tuple[str, str]:
 
     if ext == ".csv":
         return ext, "text/csv"
+    if ext == ".md":
+        return ext, "text/markdown"
     return ext, "text/plain"
 
 
@@ -82,7 +85,7 @@ def classify_document_file(file_path: Path, ext: str) -> Tuple[str, Dict[str, An
         return "tabular", {}
     if ext == ".csv":
         return "tabular", {}
-    if ext == ".txt":
+    if ext in (".txt", ".md"):
         return "text", {"page_count": 1}
     if ext == ".pdf":
         try:
@@ -227,8 +230,8 @@ def parse_and_extract_document(
         for t_idx, tbl in enumerate(document.tables):
             rows_data = [[(cell.text or "").strip() for cell in row.cells] for row in tbl.rows]
             if rows_data:
-                tables.append({"page": 1, "index": t_idx, "rows": rows_data})
-                md_tbl = "\n".join("| " + " | ".join(r) + " |" for r in rows_data[:25])
+                md_tbl = "\n".join("| " + " | ".join(r) + " |" for r in rows_data[:250])
+                tables.append({"page": 1, "index": t_idx, "section": current_section, "rows": rows_data[:250], "markdown": md_tbl})
                 text_blocks.append(f"\n[Table {t_idx + 1} - {current_section}]\n{md_tbl}")
 
         full_docx = "\n\n".join(text_blocks).strip()
@@ -244,16 +247,20 @@ def parse_and_extract_document(
             if cancel_check and cancel_check():
                 raise InterruptedError("Document ingestion cancelled by user.")
             slide_parts: List[str] = []
+            slide_title = None
             for shape in slide.shapes:
                 if shape.has_text_frame:
                     txt = "\n".join(p.text.strip() for p in shape.text_frame.paragraphs if p.text.strip())
                     if txt:
+                        if slide_title is None:
+                            slide_title = txt.splitlines()[0][:100]
                         slide_parts.append(txt)
                 if shape.has_table:
                     rows_data = [[(c.text or "").strip() for c in row.cells] for row in shape.table.rows]
                     if rows_data:
-                        tables.append({"page": s_idx, "index": len(tables), "rows": rows_data})
-                        slide_parts.append("\n".join("| " + " | ".join(r) + " |" for r in rows_data[:20]))
+                        md_tbl = "\n".join("| " + " | ".join(r) + " |" for r in rows_data[:150])
+                        tables.append({"page": s_idx, "index": len(tables), "section": slide_title or f"Slide {s_idx}", "rows": rows_data[:150], "markdown": md_tbl})
+                        slide_parts.append(md_tbl)
             if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
                 notes = (slide.notes_slide.notes_text_frame.text or "").strip()
                 if notes:
@@ -262,6 +269,7 @@ def parse_and_extract_document(
                 {
                     "page_number": s_idx,
                     "method": "python-pptx",
+                    "section": slide_title or f"Slide {s_idx}",
                     "text": "\n\n".join(slide_parts).strip(),
                     "confidence": 1.0,
                 }
@@ -274,12 +282,13 @@ def parse_and_extract_document(
         methods_used.append("pandas-openpyxl")
         for s_idx, (sheet_name, df) in enumerate(sheets.items(), start=1):
             headers = [str(c) for c in df.columns]
-            rows_data = [headers] + [[str(v) if pd.notna(v) else "" for v in row] for row in df.head(50).values.tolist()]
-            tables.append({"page": s_idx, "sheet": str(sheet_name), "rows": rows_data})
+            rows_data = [headers] + [[str(v) if pd.notna(v) else "" for v in row] for row in df.head(250).values.tolist()]
             preview_lines = [f"Sheet: {sheet_name} ({len(df)} rows, {len(df.columns)} columns)"]
-            preview_lines.append("| " + " | ".join(headers) + " |")
-            for r in rows_data[1:26]:
-                preview_lines.append("| " + " | ".join(r) + " |")
+            md_lines = ["| " + " | ".join(headers) + " |"]
+            for r in rows_data[1:250]:
+                md_lines.append("| " + " | ".join(r) + " |")
+            tables.append({"page": s_idx, "sheet": str(sheet_name), "section": str(sheet_name), "rows": rows_data, "markdown": "\n".join(md_lines)})
+            preview_lines.extend(md_lines)
             pages.append(
                 {
                     "page_number": s_idx,
@@ -303,13 +312,13 @@ def parse_and_extract_document(
             raise ValueError("Unable to decode CSV using UTF-8 or Latin-1.")
         methods_used.append("csv-parser")
         reader = list(csv.reader(io.StringIO(raw_text)))
+        md_lines = ["| " + " | ".join(r) + " |" for r in reader[:250]]
         if reader:
-            tables.append({"page": 1, "index": 0, "rows": reader[:100]})
-        md_lines = ["| " + " | ".join(r) + " |" for r in reader[:50]]
-        pages.append({"page_number": 1, "method": "csv-parser", "text": "\n".join(md_lines), "confidence": 1.0})
+            tables.append({"page": 1, "index": 0, "section": "CSV Table", "rows": reader[:250], "markdown": "\n".join(md_lines)})
+        pages.append({"page_number": 1, "method": "csv-parser", "section": "CSV Table", "text": "\n".join(md_lines), "confidence": 1.0})
         confidences.append(1.0)
 
-    elif ext == ".txt":
+    elif ext in (".txt", ".md"):
         txt_content = None
         for enc in ("utf-8-sig", "utf-8", "latin-1"):
             try:

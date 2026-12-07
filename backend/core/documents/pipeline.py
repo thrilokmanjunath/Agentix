@@ -22,11 +22,13 @@ from core.documents.parsers import (
 from core.paths import get_documents_dir, get_reports_dir, is_safe_subpath
 from core.models.models import (
     ActivityEntry,
+    DocumentBatch,
     DocumentChunk,
     DocumentJob,
     DocumentRecord,
     DocumentReport,
 )
+from core.rag.hybrid import compute_dense_embedding, hybrid_search_documents
 from core.reports.exporter import render_csv_bytes, render_markdown_text, render_pdf_bytes
 from core.repositories.database import SessionLocal
 from core.services.attachments import sanitize_filename
@@ -74,6 +76,7 @@ def create_document_and_job(
     owner_id: str,
     filename: str,
     raw: bytes,
+    batch_id: Optional[str] = None,
 ) -> tuple[DocumentRecord, DocumentJob]:
     """Stage 1: Validate, hash, persist safely to AppData/documents, and enqueue DocumentJob."""
     ext, mime_type = validate_document_upload(filename, raw)
@@ -90,6 +93,8 @@ def create_document_and_job(
     record = DocumentRecord(
         id=doc_id,
         owner_id=owner_id,
+        batch_id=batch_id,
+        tenant_id=f"user:{owner_id}",
         filename=safe_name,
         file_ext=ext,
         mime_type=mime_type,
@@ -118,33 +123,166 @@ def create_document_and_job(
     return record, job
 
 
-def _chunk_pages(pages: List[Dict[str, Any]], chunk_chars: int = 800, overlap: int = 100) -> List[Dict[str, Any]]:
+def _split_paragraph_aware(text: str, target_chars: int = 900, overlap_chars: int = 150) -> List[Tuple[Optional[str], str]]:
+    """Split text along heading/paragraph boundaries while preserving section hierarchy."""
+    blocks = re.split(r"\n{2,}", (text or "").strip())
+    segments: List[Tuple[Optional[str], str]] = []
+    current_heading: Optional[str] = None
+    buf = ""
+
+    def _flush() -> None:
+        nonlocal buf
+        clean = buf.strip()
+        if clean:
+            segments.append((current_heading, clean))
+        buf = ""
+
+    for raw_blk in blocks:
+        blk = raw_blk.strip()
+        if not blk:
+            continue
+        lines = blk.splitlines()
+        first = lines[0].strip()
+        is_md_heading = bool(re.match(r"^#{1,4}\s+\S+", first))
+        is_numbered_heading = len(lines) == 1 and len(first) <= 95 and bool(
+            re.match(r"^(?:\d+(?:\.\d+)*\.?\s+[A-Z]|[A-Z][A-Z0-9\s/-]{3,40}:?$)", first)
+        )
+        if is_md_heading or is_numbered_heading:
+            _flush()
+            current_heading = re.sub(r"^#{1,4}\s*", "", first)[:120].rstrip(":")
+            remainder = "\n".join(lines[1:]).strip()
+            if remainder:
+                blk = remainder
+            else:
+                continue
+
+        if len(blk) > target_chars:
+            # Split long paragraph cleanly on sentence boundaries
+            _flush()
+            sentences = re.split(r"(?<=[.!?])\s+", blk)
+            s_buf = ""
+            for sent in sentences:
+                if len(s_buf) + len(sent) + 1 <= target_chars:
+                    s_buf = f"{s_buf} {sent}".strip()
+                else:
+                    if s_buf:
+                        segments.append((current_heading, s_buf))
+                        tail = s_buf[-overlap_chars:].strip()
+                        s_buf = f"{tail} {sent}".strip() if tail else sent
+                    else:
+                        for i in range(0, len(sent), max(200, target_chars - overlap_chars)):
+                            segments.append((current_heading, sent[i:i + target_chars].strip()))
+                        s_buf = ""
+            if s_buf:
+                segments.append((current_heading, s_buf))
+            continue
+
+        if len(buf) + len(blk) + 2 <= target_chars:
+            buf = f"{buf}\n\n{blk}".strip()
+        else:
+            _flush()
+            if segments and segments[-1][1]:
+                tail = segments[-1][1][-overlap_chars:]
+                sentence_start = tail.find(". ")
+                overlap_text = tail[sentence_start + 2:].strip() if sentence_start > 0 else tail.strip()
+                buf = f"{overlap_text}\n\n{blk}".strip() if len(overlap_text) >= 30 and len(overlap_text) + len(blk) <= target_chars else blk
+            else:
+                buf = blk
+
+    _flush()
+    return segments
+
+
+def _chunk_pages(
+    pages: List[Dict[str, Any]],
+    chunk_chars: int = 900,
+    overlap: int = 150,
+    tables: Optional[List[Dict[str, Any]]] = None,
+    doc_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Build structure-aware hierarchical text & table chunks with deduplication and stable IDs."""
     chunks: List[Dict[str, Any]] = []
+    seen_hashes = set()
     idx = 0
+
     for page in pages:
         pno = int(page.get("page_number") or 1)
-        sec = page.get("section") or page.get("method")
+        default_sec = page.get("section") or page.get("method")
         text = (page.get("text") or "").strip()
         if not text:
             continue
-        start = 0
-        while start < len(text):
-            end = min(len(text), start + chunk_chars)
-            snippet = text[start:end].strip()
-            if snippet:
+        for detected_heading, snippet in _split_paragraph_aware(text, target_chars=chunk_chars, overlap_chars=overlap):
+            sec = detected_heading or (str(default_sec)[:120] if default_sec else None)
+            norm = re.sub(r"\s+", " ", snippet.lower()).strip()
+            chash = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+            if chash in seen_hashes:
+                continue
+            seen_hashes.add(chash)
+            stable_id = f"{doc_id}:c{idx}:{chash[:8]}" if doc_id else str(uuid.uuid4())
+            chunks.append(
+                {
+                    "id": stable_id,
+                    "chunk_index": idx,
+                    "page_number": pno,
+                    "section_heading": sec,
+                    "chunk_type": "text",
+                    "content": snippet,
+                }
+            )
+            idx += 1
+
+    for tbl in tables or []:
+        pno = int(tbl.get("page") or 1)
+        sec = tbl.get("section") or tbl.get("sheet") or f"Table {tbl.get('index', 0) + 1}"
+        md = (tbl.get("markdown") or "").strip()
+        if not md and tbl.get("rows"):
+            md = "\n".join("| " + " | ".join(str(c) for c in r) + " |" for r in tbl["rows"][:250])
+        if not md:
+            continue
+        lines = md.splitlines()
+        header_line = lines[0] if lines else ""
+        # Group table lines keeping header context on split tables
+        cur_lines: List[str] = []
+        for line in lines:
+            candidate = "\n".join(cur_lines + [line])
+            if len(candidate) > 1200 and cur_lines:
+                table_block = f"[{sec}]\n" + "\n".join(cur_lines)
+                norm = re.sub(r"\s+", " ", table_block.lower()).strip()
+                chash = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+                if chash not in seen_hashes:
+                    seen_hashes.add(chash)
+                    chunks.append(
+                        {
+                            "id": f"{doc_id}:c{idx}:{chash[:8]}" if doc_id else str(uuid.uuid4()),
+                            "chunk_index": idx,
+                            "page_number": pno,
+                            "section_heading": str(sec)[:120],
+                            "chunk_type": "table",
+                            "content": table_block,
+                        }
+                    )
+                    idx += 1
+                cur_lines = [header_line, line] if header_line and line != header_line else [line]
+            else:
+                cur_lines.append(line)
+        if cur_lines:
+            table_block = f"[{sec}]\n" + "\n".join(cur_lines)
+            norm = re.sub(r"\s+", " ", table_block.lower()).strip()
+            chash = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+            if chash not in seen_hashes:
+                seen_hashes.add(chash)
                 chunks.append(
                     {
+                        "id": f"{doc_id}:c{idx}:{chash[:8]}" if doc_id else str(uuid.uuid4()),
                         "chunk_index": idx,
                         "page_number": pno,
-                        "section_heading": str(sec)[:120] if sec else None,
-                        "chunk_type": "text",
-                        "content": snippet,
+                        "section_heading": str(sec)[:120],
+                        "chunk_type": "table",
+                        "content": table_block,
                     }
                 )
                 idx += 1
-            if end >= len(text):
-                break
-            start = max(start + 1, end - overlap)
+
     return chunks
 
 
@@ -271,10 +409,18 @@ def process_document_job(job_id: str) -> Dict[str, Any]:
                     db.rollback()
             db.commit()
 
-            chunks = _chunk_pages(extracted["pages"])
+            chunks = _chunk_pages(
+                extracted["pages"],
+                tables=extracted.get("tables"),
+                doc_id=doc.id,
+            )
             for c_idx, ch in enumerate(chunks):
-                emb = _optional_ollama_embedding(ch["content"]) if c_idx < 8 else None
+                ollama_emb = _optional_ollama_embedding(ch["content"]) if c_idx < 16 else None
+                emb = ollama_emb or compute_dense_embedding(
+                    f"{ch.get('section_heading') or ''} {ch['content']}"
+                )
                 chunk_row = DocumentChunk(
+                    id=ch["id"],
                     document_id=doc.id,
                     owner_id=doc.owner_id,
                     chunk_index=ch["chunk_index"],
@@ -282,24 +428,40 @@ def process_document_job(job_id: str) -> Dict[str, Any]:
                     section_heading=ch.get("section_heading"),
                     chunk_type=ch["chunk_type"],
                     content=ch["content"],
-                    embedding_json=json.dumps(emb) if emb else None,
+                    embedding_json=json.dumps(emb),
                 )
                 db.add(chunk_row)
                 db.flush()
                 if is_sqlite:
                     try:
-                        db.execute(
-                            sql_text(
-                                "INSERT INTO document_chunks_fts(chunk_id, document_id, owner_id, content) "
-                                "VALUES (:cid, :did, :oid, :content)"
-                            ),
-                            {
-                                "cid": chunk_row.id,
-                                "did": doc.id,
-                                "oid": doc.owner_id,
-                                "content": ch["content"],
-                            },
-                        )
+                        cols = [r[1] for r in db.execute(sql_text("PRAGMA table_info(document_chunks_fts)")).fetchall()]
+                        if "heading" in cols:
+                            db.execute(
+                                sql_text(
+                                    "INSERT INTO document_chunks_fts(chunk_id, document_id, owner_id, heading, content) "
+                                    "VALUES (:cid, :did, :oid, :heading, :content)"
+                                ),
+                                {
+                                    "cid": chunk_row.id,
+                                    "did": doc.id,
+                                    "oid": doc.owner_id,
+                                    "heading": ch.get("section_heading") or "",
+                                    "content": ch["content"],
+                                },
+                            )
+                        else:
+                            db.execute(
+                                sql_text(
+                                    "INSERT INTO document_chunks_fts(chunk_id, document_id, owner_id, content) "
+                                    "VALUES (:cid, :did, :oid, :content)"
+                                ),
+                                {
+                                    "cid": chunk_row.id,
+                                    "did": doc.id,
+                                    "oid": doc.owner_id,
+                                    "content": ch["content"],
+                                },
+                            )
                     except Exception:
                         db.rollback()
             db.commit()
@@ -341,6 +503,7 @@ def process_document_job(job_id: str) -> Dict[str, Any]:
                 )
             )
             db.commit()
+            _sync_batch_counters(db, getattr(doc, "batch_id", None))
             return {"status": "completed", "document_id": doc.id, "job_id": job.id}
 
         except InterruptedError as cancel_exc:
@@ -350,6 +513,7 @@ def process_document_job(job_id: str) -> Dict[str, Any]:
             job.error_message = str(cancel_exc)
             job.duration_sec = round(time.time() - started, 3)
             db.commit()
+            _sync_batch_counters(db, getattr(doc, "batch_id", None))
             return {"status": "cancelled", "document_id": doc.id}
         except Exception as exc:
             logger.exception(f"Document ingestion error for doc={doc.id}: {exc}")
@@ -359,9 +523,44 @@ def process_document_job(job_id: str) -> Dict[str, Any]:
             job.error_message = str(exc)
             job.duration_sec = round(time.time() - started, 3)
             db.commit()
+            _sync_batch_counters(db, getattr(doc, "batch_id", None))
             return {"status": "failed", "error": str(exc)}
     finally:
         db.close()
+
+
+def _sync_batch_counters(db: Session, batch_id: Optional[str]) -> None:
+    if not batch_id:
+        return
+    try:
+        batch = db.query(DocumentBatch).filter_by(id=batch_id).first()
+        if not batch:
+            return
+        docs = db.query(DocumentRecord).filter_by(batch_id=batch_id).all()
+        total = max(batch.total_files or 0, len(docs))
+        doc_completed = sum(1 for d in docs if d.status == "completed")
+        doc_failed = sum(1 for d in docs if d.status in ("failed", "cancelled"))
+        running = sum(1 for d in docs if d.status in ("queued", "running"))
+
+        dedup_completed = max(0, (batch.completed_files or 0) - doc_completed)
+        intake_failed = min(batch.failed_files or 0, max(0, total - len(docs) - dedup_completed))
+        completed = doc_completed + dedup_completed
+        failed = doc_failed + intake_failed
+
+        batch.completed_files = completed
+        batch.failed_files = failed
+        if running > 0:
+            batch.status = "processing"
+        elif total > 0 and (completed + failed) >= total:
+            if failed == 0:
+                batch.status = "completed"
+            elif completed > 0:
+                batch.status = "partial_failure"
+            else:
+                batch.status = "failed"
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 def search_documents(
@@ -371,69 +570,24 @@ def search_documents(
     is_admin: bool = False,
     document_ids: Optional[List[str]] = None,
     limit: int = 8,
+    use_hyde: bool = False,
+    use_rerank: bool = True,
+    batch_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Hybrid SQLite FTS5 + scoped substring search returning page-anchored snippets."""
-    tokens = [w for w in re.findall(r"[A-Za-z0-9_]{2,}", query or "")][:10]
-    if not tokens:
-        return []
-
-    chunk_rows: List[DocumentChunk] = []
-    if _is_sqlite_session(db):
-        fts_expr = " OR ".join(tokens)
-        try:
-            sql = "SELECT chunk_id FROM document_chunks_fts WHERE document_chunks_fts MATCH :q"
-            params: Dict[str, Any] = {"q": fts_expr}
-            if not is_admin:
-                sql += " AND owner_id = :oid"
-                params["oid"] = owner_id
-            sql += " LIMIT :lim"
-            params["lim"] = max(1, limit * 3)
-            hits = db.execute(sql_text(sql), params).fetchall()
-            hit_ids = [r[0] for r in hits]
-            if hit_ids:
-                q = db.query(DocumentChunk).filter(DocumentChunk.id.in_(hit_ids))
-                if document_ids:
-                    q = q.filter(DocumentChunk.document_id.in_(document_ids))
-                chunk_rows = q.all()
-        except Exception:
-            db.rollback()
-            chunk_rows = []
-
-    if not chunk_rows:
-        q = db.query(DocumentChunk)
-        if not is_admin:
-            q = q.filter(DocumentChunk.owner_id == owner_id)
-        if document_ids:
-            q = q.filter(DocumentChunk.document_id.in_(document_ids))
-        for tok in tokens[:3]:
-            candidates = q.filter(DocumentChunk.content.ilike(f"%{tok}%")).limit(limit).all()
-            chunk_rows.extend(candidates)
-            if len(chunk_rows) >= limit:
-                break
-
-    doc_ids = list({c.document_id for c in chunk_rows})
-    docs = {d.id: d for d in db.query(DocumentRecord).filter(DocumentRecord.id.in_(doc_ids)).all()} if doc_ids else {}
-
-    seen_ids = set()
-    results: List[Dict[str, Any]] = []
-    for ch in chunk_rows:
-        if ch.id in seen_ids:
-            continue
-        seen_ids.add(ch.id)
-        drec = docs.get(ch.document_id)
-        results.append(
-            {
-                "chunk_id": ch.id,
-                "document_id": ch.document_id,
-                "filename": drec.filename if drec else ch.document_id,
-                "page": ch.page_number or 1,
-                "section": ch.section_heading,
-                "snippet": ch.content,
-            }
-        )
-        if len(results) >= limit:
-            break
-    return results
+    """Unified Hybrid Retrieval (BM25 + Dense Vector + Optional HyDE + RRF + Reranking)."""
+    ollama_vec = _optional_ollama_embedding(query)
+    return hybrid_search_documents(
+        db,
+        owner_id=owner_id,
+        query=query,
+        is_admin=is_admin,
+        document_ids=document_ids,
+        batch_id=batch_id,
+        limit=limit,
+        use_hyde=use_hyde,
+        use_rerank=use_rerank,
+        ollama_query_embed=ollama_vec,
+    )
 
 
 def export_document_artifact(

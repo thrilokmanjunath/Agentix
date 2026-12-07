@@ -22,7 +22,7 @@ from core.schemas.api_schemas import (
 )
 from core.services.data_service import data_service
 from core.orchestrator import PipelineOrchestrator
-from core.context import current_user_id
+from core.context import current_user_id, current_user_role
 from core.repositories.database import SessionLocal
 from core.models.models import (
     WorkflowRun, PipelineStage, Dataset, User, Conversation, ChatMessage,
@@ -40,7 +40,7 @@ from core.services.model_router import model_router
 from core.evaluations.evaluator import ai_evaluator
 from core.telemetry import GenAISpanContext
 from core.mcp.registry import mcp_registry, ToolRiskTier
-from core.auth import set_user_context, get_current_user, get_current_admin, is_admin_role
+from core.auth import set_user_context, get_current_user, get_current_admin, is_admin_role, require_permission, PLACEHOLDER_USER_IDS
 from core.auth.rbac import Permission, get_user_permissions
 from core.paths import get_data_root, get_temp_uploads_dir
 
@@ -56,16 +56,16 @@ router = APIRouter()
 # retried); we always read the most recent one.
 # ---------------------------------------------------------------------------
 
-def _latest_dataset_and_run(db: Session, dataset_name: str, user_id: Optional[str] = None):
+def _latest_dataset_and_run(db: Session, dataset_name: str, user_id: Optional[str] = None, allow_admin: Optional[bool] = None):
     uid = user_id or current_user_id.get() or "guest_user"
+    admin_allowed = allow_admin if allow_admin is not None else is_admin_role(current_user_role.get())
     query = db.query(Dataset).filter_by(name=dataset_name)
-    if uid and uid not in ("guest_user", "default", "default-user"):
-        dataset = query.filter_by(owner_id=uid).order_by(Dataset.created_at.desc()).first()
-        if not dataset:
-            # Fall back to public/guest dataset for backward compatibility
-            dataset = query.filter(Dataset.owner_id.in_(["guest_user", "default", "default-user"])).order_by(Dataset.created_at.desc()).first()
-    else:
+    if admin_allowed:
         dataset = query.order_by(Dataset.created_at.desc()).first()
+    elif uid and uid not in ("guest_user", "default", "default-user"):
+        dataset = query.filter_by(owner_id=uid).order_by(Dataset.created_at.desc()).first()
+    else:
+        dataset = query.filter(Dataset.owner_id.in_(["guest_user", "default", "default-user"])).order_by(Dataset.created_at.desc()).first()
 
     if not dataset:
         return None, None
@@ -76,6 +76,20 @@ def _latest_dataset_and_run(db: Session, dataset_name: str, user_id: Optional[st
         .first()
     )
     return dataset, run
+
+
+def _validate_provider_url_or_400(provider: str, base_url: Optional[str]) -> None:
+    if not base_url:
+        return
+    from core.services.llm_service import _validate_local_endpoint, _validate_external_endpoint
+    prov = (provider or "").strip().lower()
+    try:
+        if prov in ("ollama", "lm_studio", "local"):
+            _validate_local_endpoint(base_url.strip())
+        else:
+            _validate_external_endpoint(base_url.strip())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid provider endpoint URL: {exc}")
 
 
 def _stage_result(db: Session, run_id: str, agent_name: str) -> Optional[Dict[str, Any]]:
@@ -93,7 +107,12 @@ def _stage_result(db: Session, run_id: str, agent_name: str) -> Optional[Dict[st
 
 
 @router.post("/profile", response_model=BaseResponse)
-def profile_endpoint(req: DatasetRequest):
+def profile_endpoint(
+    req: DatasetRequest,
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
+):
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
     # Bug fix: this endpoint used to unconditionally call orchestrator.start_pipeline()
     # + re-run ProfilingAgent live against data_service's in-memory dict, every time it
     # was hit. Two real problems resulted: (1) data_service is keyed only by dataset_name,
@@ -109,14 +128,16 @@ def profile_endpoint(req: DatasetRequest):
     # a live single-stage profile when no pipeline has been run for this dataset yet.
     db = SessionLocal()
     try:
-        _, run = _latest_dataset_and_run(db, req.dataset_name)
+        ds, run = _latest_dataset_and_run(db, req.dataset_name)
         persisted = _stage_result(db, run.id if run else None, "ProfilingAgent")
         if persisted is not None:
             return BaseResponse(status="success", message="OK", data=persisted)
+        if not ds:
+            raise HTTPException(status_code=404, detail="Dataset not found")
     finally:
         db.close()
 
-    user_id = current_user_id.get() or "guest_user"
+    user_id = current_user.id
     try:
         from core.agents.profiling_agent import ProfilingAgent, ProfilingInput
 
@@ -155,7 +176,12 @@ def fe_endpoint(req: DatasetRequest):
 
 
 @router.get("/eda", response_model=BaseResponse)
-def eda_endpoint(dataset_name: str):
+def eda_endpoint(
+    dataset_name: str,
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
+):
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -490,7 +516,12 @@ def predict_endpoint(req: PredictRequest, current_user: User = Depends(set_user_
 
 
 @router.get("/automl", response_model=BaseResponse)
-def automl_endpoint(dataset_name: str):
+def automl_endpoint(
+    dataset_name: str,
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
+):
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -667,13 +698,20 @@ def _resolve_xai_attribution(
 
 
 @router.get("/xai", response_model=BaseResponse)
-def xai_endpoint(dataset_name: str):
+def xai_endpoint(
+    dataset_name: str,
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
+):
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
     db = SessionLocal()
     try:
         dataset, run = _latest_dataset_and_run(db, dataset_name)
         run_id = run.id if run else None
         training = _stage_result(db, run_id, "TrainingAgent")
         eda = _stage_result(db, run_id, "EDAAgent")
+        if dataset and dataset.owner_id:
+            current_user_id.set(dataset.owner_id)
         ds_info = data_service.get_dataset(dataset_name)
 
         data = _resolve_xai_attribution(training=training, ds_info=ds_info, eda=eda)
@@ -791,7 +829,12 @@ def _resolve_active_llm(
 
 
 @router.get("/insights", response_model=BaseResponse)
-def insights_endpoint(dataset_name: str):
+def insights_endpoint(
+    dataset_name: str,
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
+):
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -838,7 +881,12 @@ def insights_endpoint(dataset_name: str):
 
 
 @router.get("/recommendations", response_model=BaseResponse)
-def recommendations_endpoint(dataset_name: str):
+def recommendations_endpoint(
+    dataset_name: str,
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
+):
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -864,7 +912,12 @@ def recommendations_endpoint(dataset_name: str):
 
 
 @router.get("/reports", response_model=BaseResponse)
-def reports_endpoint(dataset_name: str):
+def reports_endpoint(
+    dataset_name: str,
+    current_user: User = Depends(require_permission(Permission.DATASET_READ)),
+):
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
     db = SessionLocal()
     try:
         _, run = _latest_dataset_and_run(db, dataset_name)
@@ -884,9 +937,11 @@ class ReportExportRequest(BaseModel):
 @router.post("/reports/export")
 def export_executive_report_endpoint(
     req: ReportExportRequest,
-    current_user: User = Depends(set_user_context),
+    current_user: User = Depends(require_permission(Permission.REPORT_GENERATE)),
 ):
     """Export real grounded dataset / AutoML executive brief as PDF, Markdown, JSON, or CSV."""
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
     from fastapi import Response
     from core.models.models import DocumentReport
     from core.paths import get_reports_dir
@@ -895,6 +950,8 @@ def export_executive_report_endpoint(
     db = SessionLocal()
     try:
         dataset, run = _latest_dataset_and_run(db, req.dataset_name)
+        if dataset and dataset.owner_id:
+            current_user_id.set(dataset.owner_id)
         ds_info = data_service.get_dataset(req.dataset_name) or {}
         if not dataset and not ds_info:
             raise HTTPException(status_code=404, detail=f"Dataset '{req.dataset_name}' not found.")
@@ -938,7 +995,8 @@ def export_executive_report_endpoint(
         )
 
         safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", req.dataset_name)[:48]
-        out_path = get_reports_dir() / f"exec_{safe_stem}.{ext}"
+        user_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", current_user.id)[:16]
+        out_path = get_reports_dir() / f"exec_{user_stem}_{safe_stem}.{ext}"
         out_path.write_bytes(data_bytes)
         try:
             db.add(
@@ -977,7 +1035,10 @@ def knowledge_graph_endpoint(
         doc_q = db.query(DocumentRecord)
         conv_q = db.query(Conversation)
         if not is_admin:
-            ds_q = ds_q.filter(Dataset.owner_id.in_([current_user.id, "guest_user", "default-user"]))
+            if current_user.id in PLACEHOLDER_USER_IDS:
+                ds_q = ds_q.filter(Dataset.owner_id.in_(PLACEHOLDER_USER_IDS))
+            else:
+                ds_q = ds_q.filter(Dataset.owner_id == current_user.id)
             doc_q = doc_q.filter(DocumentRecord.owner_id == current_user.id)
             conv_q = conv_q.filter(Conversation.owner_id == current_user.id)
         if dataset_name:
@@ -1057,7 +1118,12 @@ def knowledge_graph_endpoint(
 def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_context)):
     query = getattr(req, "query", "")
     dataset_name = getattr(req, "dataset_name", None)
-    tenant_id = getattr(req, "tenant_id", None) or "default"
+    requested_tenant = getattr(req, "tenant_id", None)
+    tenant_id = (
+        requested_tenant
+        if (requested_tenant and is_admin_role(current_user.role))
+        else f"user:{current_user.id}"
+    )
 
     # Layer 6: Adversarial Jailbreak Detection & PII Redaction Guardrail
     guard_res = guardrail_engine.sanitize_input(query)
@@ -1228,10 +1294,15 @@ def chat_endpoint(req: ChatRequest, current_user: User = Depends(set_user_contex
         )
 
     # Layer 8: Automated Factual Grounding & Faithfulness Evaluation
+    eval_context = context_str
+    if prep_sync["doc_blocks"]:
+        eval_context += "\n\n" + "\n\n".join(prep_sync["doc_blocks"])
+    if prep_sync["ocr_blocks"]:
+        eval_context += "\n\n" + "\n\n".join(prep_sync["ocr_blocks"])
     eval_report = ai_evaluator.evaluate(
         question=sanitized_query,
         answer=out_checked,
-        context=context_str,
+        context=eval_context,
     )
 
     # Populate Cache (Layer 7)
@@ -1338,67 +1409,59 @@ def _prepare_chat_context_and_attachments(
 
     clean_doc_ids = [str(d).strip() for d in (document_ids or []) if str(d).strip()]
     if clean_doc_ids:
-        docs_map = {
-            d.id: d
+        from core.rag.hybrid import assemble_cited_context, hybrid_search_documents
+        from core.documents.pipeline import _optional_ollama_embedding
+
+        scoped_doc_ids = [
+            d.id
             for d in db.query(DocumentRecord).filter(DocumentRecord.id.in_(clean_doc_ids)).all()
             if is_admin_role(current_user.role) or d.owner_id == current_user.id
-        }
-        from core.documents.pipeline import _is_sqlite_session
-
-        matched_chunks: List[DocumentChunk] = []
-        tokens = [w for w in re.findall(r"[A-Za-z0-9]{2,}", query)][:8]
-        if tokens and docs_map and _is_sqlite_session(db):
-            # Quote tokens so words like AND/OR/NEAR are never FTS operators;
-            # rank (bm25) within the SELECTED documents only - previously the
-            # top-15 matches across all documents were taken unranked, so the
-            # chosen documents often fell back to their first 6 chunks.
-            fts_query = " OR ".join(f'"{t}"' for t in tokens)
-            doc_ids = list(docs_map.keys())
-            placeholders = ", ".join(f":d{i}" for i in range(len(doc_ids)))
-            params = {"q": fts_query, **{f"d{i}": d for i, d in enumerate(doc_ids)}}
-            try:
-                rows = db.execute(
-                    sql_text(
-                        "SELECT chunk_id FROM document_chunks_fts WHERE document_chunks_fts MATCH :q "
-                        f"AND document_id IN ({placeholders}) ORDER BY rank LIMIT 15"
-                    ),
-                    params,
-                ).fetchall()
-                hit_ids = [r[0] for r in rows]
-                if hit_ids:
-                    by_id = {
-                        c.id: c
-                        for c in db.query(DocumentChunk)
-                        .filter(DocumentChunk.id.in_(hit_ids), DocumentChunk.document_id.in_(doc_ids))
-                        .all()
+        ]
+        if scoped_doc_ids:
+            ollama_vec = _optional_ollama_embedding(query)
+            hits = hybrid_search_documents(
+                db,
+                owner_id=current_user.id,
+                query=query,
+                is_admin=is_admin_role(current_user.role),
+                document_ids=scoped_doc_ids,
+                limit=6,
+                use_hyde=True,
+                use_rerank=True,
+                ollama_query_embed=ollama_vec,
+            )
+            if not hits:
+                fallback_chunks = (
+                    db.query(DocumentChunk)
+                    .filter(DocumentChunk.document_id.in_(scoped_doc_ids))
+                    .order_by(DocumentChunk.chunk_index.asc())
+                    .limit(6)
+                    .all()
+                )
+                docs_map = {d.id: d for d in db.query(DocumentRecord).filter(DocumentRecord.id.in_(scoped_doc_ids)).all()}
+                hits = [
+                    {
+                        "document_id": ch.document_id,
+                        "filename": docs_map[ch.document_id].filename if ch.document_id in docs_map else ch.document_id,
+                        "page": ch.page_number or 1,
+                        "section": ch.section_heading,
+                        "snippet": (ch.content or "").strip(),
                     }
-                    matched_chunks = [by_id[i] for i in hit_ids if i in by_id]  # keep bm25 order
-            except Exception:
-                db.rollback()
-                matched_chunks = []
-        if not matched_chunks and docs_map:
-            matched_chunks = (
-                db.query(DocumentChunk)
-                .filter(DocumentChunk.document_id.in_(list(docs_map.keys())))
-                .order_by(DocumentChunk.chunk_index.asc())
-                .limit(6)
-                .all()
-            )
-        for ch in matched_chunks[:6]:
-            doc_rec = docs_map.get(ch.document_id)
-            doc_name = doc_rec.filename if doc_rec else ch.document_id
-            page_num = ch.page_number or 1
-            snippet = (ch.content or "").strip()
-            citations.append(
+                    for ch in fallback_chunks
+                ]
+            ctx_text, formatted_citations = assemble_cited_context(hits, max_chars=6000)
+            citations.extend(
                 {
-                    "document_id": ch.document_id,
-                    "filename": doc_name,
-                    "page": page_num,
-                    "section": ch.section_heading,
-                    "snippet": snippet[:240],
+                    "document_id": c["document_id"],
+                    "filename": c["filename"],
+                    "page": c["page"],
+                    "section": c.get("section"),
+                    "snippet": c["snippet"],
                 }
+                for c in formatted_citations
             )
-            doc_blocks.append(f"[Source: {doc_name}, page {page_num}]\n{snippet[:1500]}")
+            if ctx_text:
+                doc_blocks.append(ctx_text)
 
     return {
         "attachments_meta": attachments_meta,
@@ -1504,7 +1567,12 @@ async def chat_stream_endpoint(
 
     query = getattr(req, "query", "") or ""
     dataset_name = getattr(req, "dataset_name", None)
-    tenant_id = getattr(req, "tenant_id", None) or "default"
+    requested_tenant = getattr(req, "tenant_id", None)
+    tenant_id = (
+        requested_tenant
+        if (requested_tenant and is_admin_role(current_user.role))
+        else f"user:{current_user.id}"
+    )
 
     guard_res = guardrail_engine.sanitize_input(query)
     sanitized_query = guard_res.sanitized_text
@@ -1958,7 +2026,7 @@ class EvalRunRequest(BaseModel):
 
 
 @router.post("/ai/evaluations/run", response_model=BaseResponse)
-def run_ai_evaluation(req: EvalRunRequest):
+def run_ai_evaluation(req: EvalRunRequest, current_user: User = Depends(get_current_user)):
     """Runs automated factual grounding, answer relevancy, and context recall evaluation."""
     report = ai_evaluator.evaluate(question=req.question, answer=req.answer, context=req.context)
     return BaseResponse(status="success", message="OK", data=report.evaluation_metadata)
@@ -2064,7 +2132,7 @@ async def ai_models_endpoint(provider: Optional[str] = None, refresh: bool = Fal
 
 
 @router.post("/ai/ollama/start", response_model=BaseResponse)
-async def start_ollama_daemon_endpoint():
+async def start_ollama_daemon_endpoint(current_user: User = Depends(get_current_admin)):
     """Attempt to start the local Ollama daemon cleanly if binary is installed on host."""
     from core.services.llm_service import ensure_ollama_running, find_ollama_binary
 
@@ -2087,9 +2155,10 @@ async def start_ollama_daemon_endpoint():
 
 
 @router.post("/ai/models/discover", response_model=BaseResponse)
-def ai_discover_models_endpoint(req: AIModelDiscoveryRequest):
+def ai_discover_models_endpoint(req: AIModelDiscoveryRequest, current_user: User = Depends(get_current_user)):
     """Discover available models for a specific provider using a supplied or already-configured API key."""
     prov = req.provider.lower()
+    _validate_provider_url_or_400(prov, req.base_url)
     if prov in ("gemini", "openai", "anthropic", "openai_compatible"):
         discovered = ModelRegistry.discover_cloud_models(
             prov,
@@ -2225,7 +2294,7 @@ def ollama_show_model_endpoint(model_name: str):
 async def ollama_pull_model_endpoint(
     req: OllamaPullRequest,
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin),
 ):
     """Stream Ollama model download progress via SSE with disconnect cancellation."""
     from core.services.llm_service import pull_ollama_model_stream
@@ -2259,7 +2328,7 @@ async def ollama_pull_model_endpoint(
 @router.delete("/ai/ollama/models/{model_name:path}", response_model=BaseResponse)
 def ollama_delete_model_endpoint(
     model_name: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin),
 ):
     """Delete a locally pulled Ollama model."""
     from core.services.llm_service import delete_ollama_model
@@ -2273,16 +2342,18 @@ def ollama_delete_model_endpoint(
 
 
 @router.post("/ai/test-connection", response_model=BaseResponse)
-def ai_test_connection_endpoint(req: ConnectionTestRequest):
+def ai_test_connection_endpoint(req: ConnectionTestRequest, current_user: User = Depends(get_current_user)):
     """Test connectivity and model discovery for a local or cloud inference provider."""
+    _validate_provider_url_or_400(req.provider, req.base_url)
     from core.services.llm_service import test_provider_connection
     result = test_provider_connection(req.provider, req.base_url, req.api_key)
     return BaseResponse(status="success", message="OK", data=result)
 
 
 @router.post("/ai/test-inference", response_model=BaseResponse)
-async def ai_test_inference_endpoint(req: InferenceTestRequest):
+async def ai_test_inference_endpoint(req: InferenceTestRequest, current_user: User = Depends(get_current_user)):
     """Execute a real test inference request against any provider and measure latency."""
+    _validate_provider_url_or_400(req.provider, req.base_url)
     from core.services.llm_service import generate
     import time
     start = time.time()
@@ -2322,10 +2393,10 @@ async def ai_test_inference_endpoint(req: InferenceTestRequest):
 
 
 @router.get("/connector/token", response_model=BaseResponse)
-def get_connector_token_endpoint():
+def get_connector_token_endpoint(current_user: User = Depends(set_user_context)):
     """Generates a secure, scoped pairing token for the user's local connector companion."""
     from core.services.connector_service import generate_pairing_token
-    uid = current_user_id.get() or "guest_user"
+    uid = current_user.id
     token = generate_pairing_token(uid)
     return BaseResponse(
         status="success",
@@ -2341,10 +2412,10 @@ def get_connector_token_endpoint():
 
 
 @router.get("/connector/status", response_model=BaseResponse)
-def get_connector_status_endpoint():
+def get_connector_status_endpoint(current_user: User = Depends(set_user_context)):
     """Inspects whether a local connector companion is actively paired and online for this user."""
     from core.services.connector_service import connector_manager
-    uid = current_user_id.get() or "guest_user"
+    uid = current_user.id
     status = connector_manager.get_status(uid)
     return BaseResponse(status="success", message="OK", data=status)
 
@@ -2416,11 +2487,26 @@ def mlops_endpoint():
 
 
 @router.post("/start-workflow", response_model=BaseResponse)
-def start_workflow_endpoint(req: DatasetRequest, background_tasks: BackgroundTasks):
-    user_id = current_user_id.get() or "guest_user"
+def start_workflow_endpoint(
+    req: DatasetRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(require_permission(Permission.MODEL_TRAIN)),
+):
+    current_user_id.set(current_user.id)
+    current_user_role.set(current_user.role or "user")
+    user_id = current_user.id
+    db = SessionLocal()
+    try:
+        ds, _ = _latest_dataset_and_run(db, req.dataset_name)
+        if not ds:
+            raise HTTPException(status_code=404, detail="Dataset not found")
+        target_owner = ds.owner_id or user_id
+    finally:
+        db.close()
+
     try:
         orchestrator = PipelineOrchestrator()
-        run_id = orchestrator.start_pipeline(user_id=user_id)
+        run_id = orchestrator.start_pipeline(user_id=target_owner)
         global_input = {"dataset_name": req.dataset_name}
         background_tasks.add_task(orchestrator.run_full_pipeline, run_id, global_input)
         return BaseResponse(status="success", message="Workflow started in background.", data={"run_id": run_id})
@@ -2430,7 +2516,7 @@ def start_workflow_endpoint(req: DatasetRequest, background_tasks: BackgroundTas
 
 
 @router.get("/workflow-status", response_model=BaseResponse)
-def workflow_status(run_id: str):
+def workflow_status(run_id: str, current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
         run = db.query(WorkflowRun).filter_by(id=run_id).first()
@@ -2438,11 +2524,8 @@ def workflow_status(run_id: str):
             raise HTTPException(status_code=404, detail="Run not found")
 
         # Tenant isolation & authorization check
-        user_id = current_user_id.get() or "guest_user"
-        if user_id not in ("guest_user", "default", "default-user") and run.owner_id != user_id:
-            user = db.query(User).filter_by(id=user_id).first()
-            if not user or not is_admin_role(user.role):
-                raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to view this run.")
+        if not is_admin_role(current_user.role) and run.owner_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to view this run.")
 
         stages = db.query(PipelineStage).filter_by(run_id=run_id).order_by(PipelineStage.step_order).all()
         stages_data = [
@@ -2561,7 +2644,7 @@ def system_health_endpoint():
 
 
 @router.get("/storage", response_model=BaseResponse)
-def storage_endpoint():
+def storage_endpoint(current_user: User = Depends(get_current_admin)):
     """Real disk usage for the persistent OS Agentix data directories."""
     data_root = str(get_data_root())
     upload_dir = str(get_temp_uploads_dir())
@@ -2595,10 +2678,13 @@ def model_registry_endpoint():
 def experiment_runs_endpoint(dataset_name: Optional[str] = None, current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
-        user_id = current_user.id or current_user_id.get() or "guest_user"
+        is_admin = is_admin_role(current_user.role)
         query = db.query(WorkflowRun)
-        if user_id not in ("guest_user", "default", "default-user"):
-            query = query.filter_by(owner_id=user_id)
+        if not is_admin:
+            if current_user.id in PLACEHOLDER_USER_IDS:
+                query = query.filter(WorkflowRun.owner_id.in_(PLACEHOLDER_USER_IDS))
+            else:
+                query = query.filter_by(owner_id=current_user.id)
         if dataset_name:
             dataset, _ = _latest_dataset_and_run(db, dataset_name)
             if not dataset:
@@ -2690,22 +2776,30 @@ def rollback_dataset_version_endpoint(req: DatasetRequest, version: int):
 
 
 @router.get("/benchmark-stats", response_model=BaseResponse)
-def benchmark_stats_endpoint():
-    # Real counts from the database - the frontend previously showed a
-    # hardcoded 142/4890/892 whenever this call failed (it always failed:
-    # the route didn't exist here at all, and the frontend proxy pointed at
-    # the wrong port). "strategy_reasonings" has no dedicated concept in
-    # this codebase yet, so it's mapped to completed pipeline stages (each
-    # one is a real executed processing/reasoning step) rather than invented.
+def benchmark_stats_endpoint(current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
-        total_datasets = db.query(Dataset).count()
-        total_experiments = db.query(WorkflowRun).count()
-        total_strategy_reasonings = db.query(PipelineStage).filter_by(status="completed").count()
+        is_admin = is_admin_role(current_user.role)
+        ds_q = db.query(Dataset)
+        run_q = db.query(WorkflowRun)
+        if not is_admin:
+            ds_q = ds_q.filter(Dataset.owner_id == current_user.id)
+            run_q = run_q.filter(WorkflowRun.owner_id == current_user.id)
+
+        total_datasets = ds_q.count()
+        total_experiments = run_q.count()
+        if is_admin:
+            total_strategy_reasonings = db.query(PipelineStage).filter_by(status="completed").count()
+        else:
+            total_strategy_reasonings = (
+                db.query(PipelineStage)
+                .join(WorkflowRun, PipelineStage.run_id == WorkflowRun.id)
+                .filter(WorkflowRun.owner_id == current_user.id, PipelineStage.status == "completed")
+                .count()
+            )
 
         top_runs = (
-            db.query(WorkflowRun)
-            .filter(WorkflowRun.status == "completed")
+            run_q.filter(WorkflowRun.status == "completed")
             .order_by(WorkflowRun.created_at.desc())
             .limit(20)
             .all()
@@ -2742,10 +2836,12 @@ def benchmark_stats_endpoint():
 def recent_activity_endpoint(current_user: User = Depends(set_user_context)):
     db = SessionLocal()
     try:
-        user_id = current_user.id or current_user_id.get() or "guest_user"
         query = db.query(WorkflowRun)
-        if user_id not in ("guest_user", "default", "default-user"):
-            query = query.filter_by(owner_id=user_id)
+        if not is_admin_role(current_user.role):
+            if current_user.id in PLACEHOLDER_USER_IDS:
+                query = query.filter(WorkflowRun.owner_id.in_(PLACEHOLDER_USER_IDS))
+            else:
+                query = query.filter_by(owner_id=current_user.id)
         runs = query.order_by(WorkflowRun.created_at.desc()).limit(10).all()
         data = []
         for run in runs:
