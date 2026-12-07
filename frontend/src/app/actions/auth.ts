@@ -87,6 +87,11 @@ export async function loginWithCredentials(
         cache: "no-store",
       });
 
+      if (probeRes.status === 403) {
+        const probeErr = await probeRes.json().catch(() => ({}));
+        return { success: false, error: probeErr?.detail || "This account has been suspended or disabled." };
+      }
+
       if (probeRes.ok) {
         const probeData = await probeRes.json();
         if (probeData?.requires_2fa && probeData?.ticket) {
@@ -436,8 +441,78 @@ export async function revokeSessionAction(
 }
 
 /**
- * Server Action for session termination.
+ * Server Actions for self-service password recovery (web + hybrid deployments).
+ */
+export async function requestPasswordResetAction(
+  emailInput: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  const email = emailInput?.trim().toLowerCase();
+  if (!email) {
+    return { success: false, error: "Please enter your email address." };
+  }
+  const backendBase = getServerBackendBase();
+  if (!backendBase) {
+    return { success: false, error: "Authentication backend is unavailable." };
+  }
+  try {
+    const res = await fetch(`${backendBase}/api/v1/auth/forgot-password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+      cache: "no-store",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { success: false, error: data?.detail || "Failed to initiate password reset." };
+    }
+    return {
+      success: true,
+      message: data?.message || "If an account exists for that email address, reset instructions have been issued.",
+    };
+  } catch (e: any) {
+    return { success: false, error: e?.message || "Failed to contact authentication server." };
+  }
+}
+
+export async function completePasswordResetAction(
+  token: string,
+  newPassword: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  const backendBase = getServerBackendBase();
+  if (!backendBase) {
+    return { success: false, error: "Authentication backend is unavailable." };
+  }
+  try {
+    const res = await fetch(`${backendBase}/api/v1/auth/reset-password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: token.trim(), new_password: newPassword }),
+      cache: "no-store",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { success: false, error: data?.detail || "Invalid or expired password reset token." };
+    }
+    return { success: true, message: data?.message || "Password updated successfully. Please sign in." };
+  } catch (e: any) {
+    return { success: false, error: e?.message || "Failed to complete password reset." };
+  }
+}
+
+/**
+ * Server Action for session termination (revokes backend session + clears NextAuth cookie).
  */
 export async function logoutAction() {
+  try {
+    const token = await getAuthenticatedBackendToken();
+    const backendBase = getServerBackendBase();
+    if (token && backendBase) {
+      await fetch(`${backendBase}/api/v1/auth/logout`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      }).catch(() => {});
+    }
+  } catch {}
   await signOut({ redirectTo: "/login" });
 }

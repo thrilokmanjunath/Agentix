@@ -5,7 +5,6 @@ import { motion } from 'framer-motion';
 import {
   Activity,
   Users,
-  Database,
   Zap,
   BrainCircuit,
   Clock,
@@ -15,11 +14,46 @@ import {
   ShieldCheck,
   CheckCircle2,
   HardDrive,
-  BarChart2,
-  Timer
+  Search,
+  Crown,
+  UserCheck,
+  Ban,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { backendFetch } from '@/lib/backendClient';
+
+interface ManagedUserItem {
+  id: string;
+  email: string;
+  full_name?: string;
+  role: string;
+  entitlement_tier: string;
+  company_account_id?: string | null;
+  is_active: boolean;
+  two_factor_enabled: boolean;
+  active_sessions: number;
+  created_at?: string | null;
+}
+
+interface RegistrySummaryData {
+  expected_total: number;
+  expected_admins: number;
+  expected_customers: number;
+  registered_total: number;
+  registered_admins: number;
+  registered_customers: number;
+  reconciled_exact_69: boolean;
+}
+
+interface AuditLogEntry {
+  id: string;
+  actor_user_id?: string | null;
+  target_user_id?: string | null;
+  company_account_id?: string | null;
+  action: string;
+  detail?: string | null;
+  created_at?: string | null;
+}
 
 interface StageMetric {
   agent_name: string;
@@ -98,15 +132,28 @@ export default function AdminDashboardPage() {
   const [activeView, setActiveView] = useState<'latency' | 'activity'>('latency');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [managedUsers, setManagedUsers] = useState<ManagedUserItem[]>([]);
+  const [userTotal, setUserTotal] = useState<number>(0);
+  const [registrySummary, setRegistrySummary] = useState<RegistrySummaryData | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [tierFilter, setTierFilter] = useState<string>('all');
+  const [adminActionError, setAdminActionError] = useState<string | null>(null);
 
   const fetchRealTelemetry = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      const [healthRes, benchRes, activityRes, metricsRes] = await Promise.allSettled([
+      const userParams = new URLSearchParams({ limit: '50' });
+      if (userSearch.trim()) userParams.set('q', userSearch.trim());
+      if (tierFilter !== 'all') userParams.set('entitlement_tier', tierFilter);
+
+      const [healthRes, benchRes, activityRes, metricsRes, usersRes, auditRes] = await Promise.allSettled([
         backendFetch('/api/v1/platform/system-health'),
         backendFetch('/api/v1/platform/benchmark-stats'),
         backendFetch('/api/v1/platform/recent-activity'),
         backendFetch('/api/v1/platform/dashboard-metrics'),
+        backendFetch(`/api/v1/admin/users?${userParams.toString()}`),
+        backendFetch('/api/v1/admin/audit-logs?limit=15'),
       ]);
 
       if (healthRes.status === 'fulfilled' && healthRes.value.ok) {
@@ -128,15 +175,27 @@ export default function AdminDashboardPage() {
 
       if (metricsRes.status === 'fulfilled' && metricsRes.value.ok) {
         const json = await metricsRes.value.json();
-        if (json?.data?.stages) {
+        if (Array.isArray(json?.data?.stages)) {
           setPipelineStages(json.data.stages);
         }
         if (json?.data?.best_model) {
           setBestModel({
             name: json.data.best_model,
-            score: json.data.model_accuracy || 0.8402,
+            score: json.data.model_accuracy || 0,
           });
         }
+      }
+
+      if (usersRes.status === 'fulfilled' && usersRes.value.ok) {
+        const json = await usersRes.value.json();
+        if (Array.isArray(json?.users)) setManagedUsers(json.users);
+        if (typeof json?.total === 'number') setUserTotal(json.total);
+        if (json?.registry) setRegistrySummary(json.registry);
+      }
+
+      if (auditRes.status === 'fulfilled' && auditRes.value.ok) {
+        const json = await auditRes.value.json();
+        if (Array.isArray(json?.logs)) setAuditLogs(json.logs);
       }
 
       setLastUpdated(new Date());
@@ -145,7 +204,38 @@ export default function AdminDashboardPage() {
     } finally {
       setIsRefreshing(false);
     }
-  }, []);
+  }, [userSearch, tierFilter]);
+
+  const handleToggleUserTier = async (u: ManagedUserItem) => {
+    setAdminActionError(null);
+    const nextTier = u.entitlement_tier === 'pro' ? 'standard' : 'pro';
+    const res = await backendFetch(`/api/v1/admin/users/${u.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entitlement_tier: nextTier }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      setAdminActionError(err?.detail || 'Failed to update entitlement tier.');
+      return;
+    }
+    fetchRealTelemetry();
+  };
+
+  const handleToggleUserStatus = async (u: ManagedUserItem) => {
+    setAdminActionError(null);
+    const res = await backendFetch(`/api/v1/admin/users/${u.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_active: !u.is_active }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      setAdminActionError(err?.detail || 'Failed to update account status.');
+      return;
+    }
+    fetchRealTelemetry();
+  };
 
   useEffect(() => {
     fetchRealTelemetry();
@@ -153,18 +243,18 @@ export default function AdminDashboardPage() {
     return () => clearInterval(interval);
   }, [fetchRealTelemetry]);
 
-  // Real KPI calculations
-  const totalUsersCount = 5; // Verified operator accounts in tenant DB
-  const activeAgentsCount = 9; // Exactly 9 bounded agents in core/agents
-  const totalDatasets = benchmarkStats?.total_benchmark_datasets ?? 27;
-  const completedStages = benchmarkStats?.total_strategy_reasonings ?? 219;
-  const totalRuns = benchmarkStats?.total_experiments ?? 27;
-  const cpuPercent = systemHealth?.cpu?.usage_percent ?? 11.2;
-  const ramPercent = systemHealth?.ram?.usage_percent ?? 66.9;
-  const ramTotalGb = systemHealth?.ram?.total_gb ?? 16.0;
-  const cpuCores = systemHealth?.cpu?.cores_physical ?? 10;
-  const hostOs = systemHealth?.system?.os ?? 'Darwin';
-  const ollamaOnline = systemHealth?.ollama?.online ?? true;
+  // Real KPI calculations (no fabricated fallback counts)
+  const totalUsersCount = userTotal || managedUsers.length;
+  const activeAgentsCount = 9;
+  const totalDatasets = benchmarkStats?.total_benchmark_datasets ?? 0;
+  const completedStages = benchmarkStats?.total_strategy_reasonings ?? 0;
+  const totalRuns = benchmarkStats?.total_experiments ?? 0;
+  const cpuPercent = systemHealth?.cpu?.usage_percent ?? null;
+  const ramPercent = systemHealth?.ram?.usage_percent ?? null;
+  const ramTotalGb = systemHealth?.ram?.total_gb ?? null;
+  const cpuCores = systemHealth?.cpu?.cores_physical ?? null;
+  const hostOs = systemHealth?.system?.os ?? 'Host OS';
+  const ollamaOnline = systemHealth?.ollama?.online ?? false;
   const ollamaModels = systemHealth?.ollama?.models ?? [];
 
   // Compute 24h activity distribution from real activity logs
@@ -177,24 +267,25 @@ export default function AdminDashboardPage() {
         return false;
       }
     }).length;
-    // Base floor for clean UI scaling
-    return Math.min(100, Math.max(12, count * 22 + ((i * 7) % 25)));
+    return count === 0 ? 4 : Math.min(100, count * 25);
   });
 
   const stats = [
     {
       name: 'Registered Accounts',
       value: `${totalUsersCount}`,
-      change: 'Active Roles',
+      change: registrySummary?.reconciled_exact_69
+        ? `${registrySummary.registered_total}/${registrySummary.expected_total} Reconciled`
+        : `${managedUsers.filter((u) => u.entitlement_tier === 'pro').length} Pro`,
       icon: Users,
       accent: 'text-sky-600 dark:text-sky-400',
       bg: 'bg-sky-500/10',
-      subtitle: 'Tenant & Admin users in SQLite/Neon',
+      subtitle: 'Accounts & Pro entitlements in SQLite/Neon',
     },
     {
       name: 'Autonomous Pipeline Agents',
       value: `${activeAgentsCount} Agents`,
-      change: '100% Operational',
+      change: bestModel ? `Top: ${bestModel.name}` : 'Ready',
       icon: BrainCircuit,
       accent: 'text-[var(--accent-primary)]',
       bg: 'bg-[var(--accent-soft-alpha)]',
@@ -211,12 +302,12 @@ export default function AdminDashboardPage() {
     },
     {
       name: 'Host Telemetry & Resource Load',
-      value: `${cpuPercent}% CPU`,
-      change: `${ramPercent}% RAM`,
+      value: cpuPercent !== null ? `${cpuPercent}% CPU` : '— CPU',
+      change: ramPercent !== null ? `${ramPercent}% RAM` : '— RAM',
       icon: Cpu,
       accent: 'text-emerald-600 dark:text-emerald-400',
       bg: 'bg-emerald-500/10',
-      subtitle: `${hostOs} • ${cpuCores} Cores • ${ramTotalGb}GB RAM`,
+      subtitle: `${hostOs} • ${cpuCores ?? '—'} Cores • ${ramTotalGb ?? '—'}GB RAM`,
     },
   ];
 
@@ -328,39 +419,37 @@ export default function AdminDashboardPage() {
 
           {activeView === 'latency' ? (
             <div className="space-y-3 my-auto">
-              {(pipelineStages.length > 0 ? pipelineStages : [
-                { agent_name: 'UploadAgent', status: 'completed', duration: 0.00016 },
-                { agent_name: 'ParserAgent', status: 'completed', duration: 0.4217 },
-                { agent_name: 'ProfilingAgent', status: 'completed', duration: 0.2665 },
-                { agent_name: 'CleaningAgent', status: 'completed', duration: 0.2847 },
-                { agent_name: 'EDAAgent', status: 'completed', duration: 0.0633 },
-                { agent_name: 'FeatureEngineeringAgent', status: 'completed', duration: 0.3620 },
-                { agent_name: 'TrainingAgent', status: 'completed', duration: 7.9331 },
-                { agent_name: 'EvaluationAgent', status: 'completed', duration: 0.00003 },
-                { agent_name: 'ReportAgent', status: 'completed', duration: 0.0187 }
-              ]).map((stage, idx) => {
-                const maxDur = 8.0;
-                const pct = Math.min(100, Math.max(4, (stage.duration / maxDur) * 100));
-                return (
-                  <div key={stage.agent_name} className="flex items-center gap-3">
-                    <span className="w-6 text-[10px] font-mono text-[var(--text-muted)] text-right">
-                      A{idx + 1}
-                    </span>
-                    <span className="w-48 text-xs font-medium text-[var(--text-primary)] truncate">
-                      {stage.agent_name}
-                    </span>
-                    <div className="flex-1 bg-[var(--surface-secondary)] h-4 rounded-full overflow-hidden p-0.5">
-                      <div
-                        className="h-full rounded-full bg-[var(--accent-primary)] transition-all duration-500"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    <span className="w-20 text-xs font-mono text-right text-[var(--text-secondary)]">
-                      {stage.duration >= 1 ? `${stage.duration.toFixed(2)}s` : `${(stage.duration * 1000).toFixed(1)}ms`}
-                    </span>
-                  </div>
-                );
-              })}
+              {pipelineStages.length === 0 ? (
+                <div className="p-8 text-center text-xs text-[var(--text-secondary)]">
+                  No pipeline stage latency telemetry recorded yet. Run an ingestion or AutoML workflow to populate per-agent timings.
+                </div>
+              ) : (
+                (() => {
+                  const maxDur = Math.max(0.1, ...pipelineStages.map((s) => s.duration || 0));
+                  return pipelineStages.map((stage, idx) => {
+                    const pct = Math.min(100, Math.max(4, ((stage.duration || 0) / maxDur) * 100));
+                    return (
+                      <div key={stage.agent_name} className="flex items-center gap-3">
+                        <span className="w-6 text-[10px] font-mono text-[var(--text-muted)] text-right">
+                          A{idx + 1}
+                        </span>
+                        <span className="w-48 text-xs font-medium text-[var(--text-primary)] truncate">
+                          {stage.agent_name}
+                        </span>
+                        <div className="flex-1 bg-[var(--surface-secondary)] h-4 rounded-full overflow-hidden p-0.5">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent-primary)] transition-all duration-500"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="w-20 text-xs font-mono text-right text-[var(--text-secondary)]">
+                          {stage.duration >= 1 ? `${stage.duration.toFixed(2)}s` : `${(stage.duration * 1000).toFixed(1)}ms`}
+                        </span>
+                      </div>
+                    );
+                  });
+                })()
+              )}
             </div>
           ) : (
             <div>
@@ -410,52 +499,46 @@ export default function AdminDashboardPage() {
             </div>
 
             <div className="space-y-3.5 max-h-[380px] overflow-y-auto pr-1">
-              {(recentActivities.length > 0 ? recentActivities.slice(0, 6) : [
-                {
-                  id: "act-1",
-                  action: "Finished processing 'telecom_customer_churn_100MB.csv'",
-                  createdAt: new Date().toISOString()
-                },
-                {
-                  id: "act-2",
-                  action: "Finished processing 'california_asset_valuation.csv'",
-                  createdAt: new Date(Date.now() - 3600000 * 2).toISOString()
-                },
-                {
-                  id: "act-3",
-                  action: "Finished processing 'movies_entertainment_analytics.json'",
-                  createdAt: new Date(Date.now() - 3600000 * 5).toISOString()
-                },
-                {
-                  id: "act-4",
-                  action: "Finished processing 'financial_credit_risk.csv'",
-                  createdAt: new Date(Date.now() - 3600000 * 12).toISOString()
-                }
-              ]).map((item) => (
-                <div
-                  key={item.id}
-                  className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border-subtle)] flex items-start gap-3 transition-colors hover:border-[var(--accent-primary)]/40"
-                >
-                  <div className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0">
-                    <CheckCircle2 className="w-4 h-4" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h4 className="text-xs font-semibold text-[var(--text-primary)] leading-snug break-words">
-                      {item.action}
-                    </h4>
-                    <div className="flex items-center gap-2 text-[10px] text-[var(--text-muted)] mt-1.5 font-mono">
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        {formatRelativeTime(item.createdAt)}
-                      </span>
-                      <span>•</span>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                        Success
-                      </span>
-                    </div>
-                  </div>
+              {auditLogs.length === 0 && recentActivities.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
+                  No operational or entitlement audit activity recorded yet.
                 </div>
-              ))}
+              ) : (
+                [
+                  ...auditLogs.slice(0, 4).map((l) => ({
+                    id: l.id,
+                    action: `${l.action}${l.detail ? ` — ${l.detail}` : ''}`,
+                    createdAt: l.created_at || new Date().toISOString(),
+                  })),
+                  ...recentActivities.slice(0, 4),
+                ]
+                  .slice(0, 6)
+                  .map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border-subtle)] flex items-start gap-3 transition-colors hover:border-[var(--accent-primary)]/40"
+                    >
+                      <div className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0">
+                        <CheckCircle2 className="w-4 h-4" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <h4 className="text-xs font-semibold text-[var(--text-primary)] leading-snug break-words">
+                          {item.action}
+                        </h4>
+                        <div className="flex items-center gap-2 text-[10px] text-[var(--text-muted)] mt-1.5 font-mono">
+                          <span className="flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {formatRelativeTime(item.createdAt)}
+                          </span>
+                          <span>•</span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                            Recorded
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+              )}
             </div>
           </div>
 
@@ -489,7 +572,7 @@ export default function AdminDashboardPage() {
             <p className="text-xs text-[var(--text-muted)] mt-0.5 font-mono">
               {ollamaModels.length > 0
                 ? ollamaModels.map(m => m.name).join(', ')
-                : 'researcher-m4:latest, qwen2.5:3b'}
+                : 'No local Ollama models detected'}
             </p>
           </div>
         </div>
@@ -506,7 +589,7 @@ export default function AdminDashboardPage() {
               Apache Parquet Lake Active
             </p>
             <p className="text-xs text-[var(--text-muted)] mt-0.5 font-mono">
-              Snappy Compression • 99.1% Reduction
+              Columnar Parquet Storage
             </p>
           </div>
         </div>
@@ -526,6 +609,116 @@ export default function AdminDashboardPage() {
               PII Redaction • Sub-5ms SHA-256 Cache
             </p>
           </div>
+        </div>
+      </motion.div>
+
+      {/* Institutional Accounts & Pro Entitlement Directory */}
+      <motion.div
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.3 }}
+        className="teal-glass-card rounded-2xl p-6 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-[var(--text-primary)] flex items-center gap-2">
+              <Crown className="w-5 h-5 text-amber-500" />
+              Account &amp; Pro Entitlement Management
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              {registrySummary
+                ? `Registry reconciliation: ${registrySummary.registered_total}/${registrySummary.expected_total} total (${registrySummary.registered_admins}/${registrySummary.expected_admins} admins, ${registrySummary.registered_customers}/${registrySummary.expected_customers} pro customers). Pro entitlements never grant administrative authority.`
+                : 'Search accounts, inspect roles and Pro subscription entitlements, and manage account access.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-56">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search email or company ID..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+              />
+            </div>
+            <select
+              value={tierFilter}
+              onChange={(e) => setTierFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+              aria-label="Filter by entitlement tier"
+            >
+              <option value="all">All Tiers</option>
+              <option value="pro">Pro</option>
+              <option value="standard">Standard</option>
+            </select>
+          </div>
+        </div>
+
+        {adminActionError && (
+          <div className="px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-700 dark:text-red-300">
+            {adminActionError}
+          </div>
+        )}
+
+        <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+          {managedUsers.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
+              No managed user accounts match the current filter.
+            </div>
+          ) : (
+            managedUsers.map((u) => (
+              <div key={u.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs bg-[var(--surface-primary)]/40">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[var(--text-primary)]">{u.full_name || u.email}</span>
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">{u.email}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono uppercase bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">
+                      role:{u.role}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono uppercase border ${
+                        u.entitlement_tier === 'pro'
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                          : 'bg-[var(--surface-secondary)] text-[var(--text-muted)] border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      tier:{u.entitlement_tier || 'standard'}
+                    </span>
+                    {u.company_account_id && (
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        ID: {u.company_account_id}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleUserTier(u)}
+                    className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] hover:border-[var(--accent-primary)]/50 font-medium cursor-pointer flex items-center gap-1"
+                  >
+                    <UserCheck className="w-3 h-3" />
+                    {u.entitlement_tier === 'pro' ? 'Set Standard' : 'Grant Pro'}
+                  </button>
+                  {u.role !== 'owner' && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleUserStatus(u)}
+                      className={`px-2.5 py-1 rounded-lg border font-medium cursor-pointer flex items-center gap-1 ${
+                        u.is_active
+                          ? 'border-red-500/30 text-red-700 dark:text-red-300 hover:bg-red-500/10'
+                          : 'border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+                      }`}
+                    >
+                      <Ban className="w-3 h-3" />
+                      {u.is_active ? 'Suspend' : 'Activate'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </motion.div>
     </div>

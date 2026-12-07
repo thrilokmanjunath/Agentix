@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { signIn as nextAuthSignIn } from "next-auth/react";
 import { verifyGoogleOAuthAction } from "@/app/actions/auth";
 import { backendFetch } from "@/lib/backendClient";
 import { isDesktopApp } from "@/lib/desktop";
@@ -78,8 +79,8 @@ export function GoogleSignInButton({
     }
   }, [runtimeClientId]);
 
-  // Hide unavailable Google OAuth button in standalone macOS desktop mode when unconfigured
-  if (inDesktop && configLoaded && !runtimeClientId) {
+  // Hide unavailable Google OAuth button cleanly when client ID is unconfigured
+  if (configLoaded && !runtimeClientId) {
     return null;
   }
 
@@ -135,10 +136,10 @@ export function GoogleSignInButton({
             );
             return;
           }
-          // Fallback to standard Google OAuth 2.0 authorization redirect (web only)
-          const redirectUri = typeof window !== "undefined" ? `${window.location.origin}/api/auth/callback/google` : "";
-          const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(runtimeClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=openid%20email%20profile&access_type=offline&prompt=select_account`;
-          window.location.href = authUrl;
+          // Delegate safely to NextAuth OIDC PKCE/state authorization flow (web only)
+          nextAuthSignIn("google", { callbackUrl: redirectTo || "/dashboard" }).catch(() => {
+            onError?.("Google OAuth redirect failed. Please use email and password below.");
+          });
         }
       });
     } else {
@@ -148,10 +149,9 @@ export function GoogleSignInButton({
         );
         return;
       }
-      // Standard OAuth 2.0 redirect fallback (web only)
-      const redirectUri = typeof window !== "undefined" ? `${window.location.origin}/api/auth/callback/google` : "";
-      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(runtimeClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=openid%20email%20profile&access_type=offline&prompt=select_account`;
-      window.location.href = authUrl;
+      nextAuthSignIn("google", { callbackUrl: redirectTo || "/dashboard" }).catch(() => {
+        onError?.("Google OAuth is unavailable right now. Please use email and password below.");
+      });
     }
   };
 

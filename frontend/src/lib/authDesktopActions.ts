@@ -94,6 +94,48 @@ export async function completeOwnerRecoveryAction(
   }
 }
 
+export async function requestPasswordResetAction(
+  emailInput: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const { url, headers } = await desktopEndpoint('/api/v1/auth/forgot-password');
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: emailInput?.trim().toLowerCase() }),
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { success: false, error: data?.detail || 'Password reset request failed.' };
+    return {
+      success: true,
+      message: data?.message || 'If an account exists for that email address, reset instructions have been issued.',
+    };
+  } catch (e: unknown) {
+    return { success: false, error: e instanceof Error ? e.message : 'Unable to reach local Agentix backend.' };
+  }
+}
+
+export async function completePasswordResetAction(
+  token: string,
+  newPassword: string
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    const { url, headers } = await desktopEndpoint('/api/v1/auth/reset-password');
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: token.trim(), new_password: newPassword }),
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { success: false, error: data?.detail || 'Invalid or expired password reset token.' };
+    return { success: true, message: data?.message || 'Password updated successfully.' };
+  } catch (e: unknown) {
+    return { success: false, error: e instanceof Error ? e.message : 'Unable to reach local Agentix backend.' };
+  }
+}
+
 export async function changePasswordAction(
   currentPassword: string,
   newPassword: string

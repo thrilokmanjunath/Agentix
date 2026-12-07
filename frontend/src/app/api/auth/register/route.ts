@@ -36,7 +36,7 @@ export async function POST(req: Request) {
         const backendRes = await fetch(`${backendBase}/api/v1/auth/register`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: rawEmail, password }),
+          body: JSON.stringify({ email: rawEmail, password, full_name: displayName, name: displayName }),
           cache: 'no-store',
         });
 

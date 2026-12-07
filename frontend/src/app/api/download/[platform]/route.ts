@@ -17,13 +17,13 @@ export async function GET(
 
   if (platform === 'mac' || platform === 'macos') {
     const isIntel = arch === 'intel' || arch === 'x64';
-    filename = isIntel ? 'Agentix-1.1.0-x64.dmg' : 'Agentix-1.1.0-arm64.dmg';
+    filename = isIntel ? 'Agentix-1.2.0-x64.dmg' : 'Agentix-1.2.0-arm64.dmg';
     contentType = 'application/x-apple-diskimage';
     patterns = isIntel
       ? [/^Agentix[-_].*[-_](x64|x86_64).*\.dmg$/i]
       : [/^Agentix[-_].*[-_](arm64|aarch64).*\.dmg$/i, /^Agentix.*\.dmg$/i];
   } else if (platform === 'windows' || platform === 'win') {
-    filename = 'Agentix-1.1.0-x64.msi';
+    filename = 'Agentix-1.2.0-x64.msi';
     contentType = 'application/x-msi';
     patterns = [/^Agentix[-_].*x64.*\.msi$/i, /\.msi$/i, /^Agentix[-_].*setup\.exe$/i];
   } else if (platform === 'connector' || platform === 'python') {

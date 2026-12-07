@@ -62,8 +62,9 @@ const SECURITY_CONTROLS = [
 
 export default function BrainConsolePage() {
   const [agents, setAgents] = useState<GovernanceAgent[]>(INITIAL_AGENTS);
-  const [cpuPercent, setCpuPercent] = useState<number>(11.5);
-  const [ramPercent, setRamPercent] = useState<number>(66.9);
+  const [cpuPercent, setCpuPercent] = useState<number | null>(null);
+  const [ramPercent, setRamPercent] = useState<number | null>(null);
+  const [auditLogs, setAuditLogs] = useState<Array<{ id: string; action: string; detail?: string; created_at?: string }>>([]);
 
   useEffect(() => {
     backendFetch('/api/v1/platform/system-health')
@@ -71,6 +72,12 @@ export default function BrainConsolePage() {
       .then((d) => {
         if (d?.data?.cpu?.usage_percent !== undefined) setCpuPercent(d.data.cpu.usage_percent);
         if (d?.data?.ram?.usage_percent !== undefined) setRamPercent(d.data.ram.usage_percent);
+      })
+      .catch(() => {});
+    backendFetch('/api/v1/admin/audit-logs?limit=6')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.logs)) setAuditLogs(d.logs);
       })
       .catch(() => {});
   }, []);
@@ -270,24 +277,24 @@ export default function BrainConsolePage() {
               <div>
                 <div className="flex justify-between text-sm mb-1.5 text-[var(--text-secondary)]">
                   <span>Host CPU Load</span>
-                  <span className="font-mono font-semibold text-[var(--text-primary)]">{cpuPercent}%</span>
+                  <span className="font-mono font-semibold text-[var(--text-primary)]">{cpuPercent !== null ? `${cpuPercent}%` : '—'}</span>
                 </div>
                 <div className="w-full bg-[var(--surface-secondary)] rounded-full h-2 overflow-hidden">
                   <div
                     className="bg-[var(--accent-primary)] h-2 rounded-full transition-all duration-500"
-                    style={{ width: `${Math.min(100, Math.max(5, cpuPercent))}%` }}
+                    style={{ width: `${Math.min(100, Math.max(0, cpuPercent ?? 0))}%` }}
                   />
                 </div>
               </div>
               <div>
                 <div className="flex justify-between text-sm mb-1.5 text-[var(--text-secondary)]">
                   <span>Unified Memory (RAM)</span>
-                  <span className="font-mono font-semibold text-[var(--text-primary)]">{ramPercent}%</span>
+                  <span className="font-mono font-semibold text-[var(--text-primary)]">{ramPercent !== null ? `${ramPercent}%` : '—'}</span>
                 </div>
                 <div className="w-full bg-[var(--surface-secondary)] rounded-full h-2 overflow-hidden">
                   <div
                     className="bg-emerald-500 h-2 rounded-full transition-all duration-500"
-                    style={{ width: `${Math.min(100, Math.max(5, ramPercent))}%` }}
+                    style={{ width: `${Math.min(100, Math.max(0, ramPercent ?? 0))}%` }}
                   />
                 </div>
               </div>
@@ -302,33 +309,23 @@ export default function BrainConsolePage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3.5">
-              <div className="flex gap-3 text-sm">
-                <div className="w-2 h-2 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
-                <div>
-                  <p className="font-medium text-[var(--text-primary)]">Agent boundary verified</p>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Data_Analyzer passed strict tenant isolation check
-                  </p>
-                </div>
-              </div>
-              <div className="flex gap-3 text-sm">
-                <div className="w-2 h-2 rounded-full bg-amber-500 mt-1.5 shrink-0" />
-                <div>
-                  <p className="font-medium text-[var(--text-primary)]">Rate limit threshold watch</p>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Tenant burst ceiling calibrated at 1000 req/min
-                  </p>
-                </div>
-              </div>
-              <div className="flex gap-3 text-sm">
-                <div className="w-2 h-2 rounded-full bg-[var(--accent-primary)] mt-1.5 shrink-0" />
-                <div>
-                  <p className="font-medium text-[var(--text-primary)]">Audit telemetry synced</p>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    41/41 institutional security assertions passing
-                  </p>
-                </div>
-              </div>
+              {auditLogs.length === 0 ? (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  No recent governance or entitlement events recorded in audit log.
+                </p>
+              ) : (
+                auditLogs.slice(0, 4).map((ev) => (
+                  <div key={ev.id} className="flex gap-3 text-sm">
+                    <div className="w-2 h-2 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
+                    <div>
+                      <p className="font-medium text-[var(--text-primary)]">{ev.action}</p>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        {ev.detail || ev.created_at || 'Recorded event'}
+                      </p>
+                    </div>
+                  </div>
+                ))
+              )}
             </CardContent>
           </Card>
         </div>

@@ -73,7 +73,7 @@ Agentix features a refined, minimal, and responsive **Teal Glass** visual design
 
 ## 💬 Conversational AI Analyst Workspace
 
-Inspired by the conversational simplicity of Claude, ChatGPT, and Gemini:
+Engineered for institutional conversational intelligence across local and cloud providers:
 - **Collapsible Sidebar:** New chat initiation, categorized history threads (*Today*, *Yesterday*, *Previous 7 Days*), active dataset scoping.
 - **Main Stream:** Full GitHub-Flavored Markdown rendering, code block syntax styling with one-click copy, responsive tables, blockquotes, telemetry badges (latency, tokens, exact-match cache).
 - **Anchored Floating Composer:** Auto-expanding multiline textarea, attachment trigger (`.csv`, `.json`, `.parquet`), Deep Reasoning toggle, local hardware model selector (`researcher-m4:latest`, `qwen2.5:3b`).

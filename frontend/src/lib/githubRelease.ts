@@ -1,5 +1,5 @@
 const GITHUB_REPO = 'thrilokmanjunath/Agentix';
-const DEFAULT_RELEASE_TAG = 'v1.1.0';
+const DEFAULT_RELEASE_TAG = 'v1.2.0';
 
 export interface ResolvedReleaseAsset {
   url: string;
@@ -9,7 +9,7 @@ export interface ResolvedReleaseAsset {
 
 /**
  * Resolves a verified download asset URL from the latest published GitHub Release
- * (or v1.0.0 fallback) without blind-redirecting to a 404 URL.
+ * (falling back cleanly to the configured release tag) without blind-redirecting to 404.
  */
 export async function resolveGitHubReleaseAsset(
   candidatePatterns: RegExp[],

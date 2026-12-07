@@ -14,7 +14,7 @@ export default function WorkflowManagerPage() {
   const loadWorkflows = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await backendFetch('/api/v1/platform/history');
+      const res = await backendFetch('/api/v1/platform/experiment-runs');
       if (res.ok) {
         const json = await res.json();
         const items = json?.data?.runs || json?.runs || json?.data || [];
@@ -60,16 +60,16 @@ export default function WorkflowManagerPage() {
         ) : (
           <div className="divide-y divide-[var(--border-subtle)]">
             {runs.map((w) => (
-              <div key={w.id} className="p-4 flex items-center justify-between text-xs">
+              <div key={w.run_id || w.id} className="p-4 flex items-center justify-between text-xs">
                 <div className="flex items-center gap-3">
                   <Network size={15} className="text-[var(--text-secondary)]" />
                   <div>
                     <div className="font-semibold text-[var(--text-primary)]">
-                      {w.dataset_name || w.id}
+                      {w.dataset_name || w.run_id || w.id}
                     </div>
                     <div className="font-mono text-[11px] text-[var(--text-secondary)] flex items-center gap-2">
                       <GitBranch size={11} />
-                      <span>{w.created_at || 'Recorded run'}</span>
+                      <span>{w.created_at || w.timestamp || 'Recorded run'}</span>
                     </div>
                   </div>
                 </div>

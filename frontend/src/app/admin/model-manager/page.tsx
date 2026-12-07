@@ -13,7 +13,7 @@ export default function ModelManagerPage() {
   const loadRuns = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await backendFetch('/api/v1/platform/history');
+      const res = await backendFetch('/api/v1/platform/experiment-runs');
       if (res.ok) {
         const json = await res.json();
         const items = json?.data?.runs || json?.runs || json?.data || [];
@@ -59,12 +59,12 @@ export default function ModelManagerPage() {
         ) : (
           <div className="divide-y divide-[var(--border-subtle)]">
             {runs.map((r) => (
-              <div key={r.id} className="p-4 flex items-center justify-between text-xs">
+              <div key={r.run_id || r.id} className="p-4 flex items-center justify-between text-xs">
                 <div className="flex items-center gap-3">
                   <Box size={16} className="text-[var(--text-secondary)]" />
                   <div>
                     <div className="font-semibold text-[var(--text-primary)]">
-                      {r.best_model || 'Pipeline Run'} &bull; {r.dataset_name || r.dataset_id}
+                      {r.best_model || 'Pipeline Run'} &bull; {r.dataset_name || r.dataset_id || r.run_id}
                     </div>
                     <div className="font-mono text-[11px] text-[var(--text-secondary)]">
                       Task: {r.task_type || 'tabular'} &bull; Status: {r.status}
@@ -74,7 +74,7 @@ export default function ModelManagerPage() {
                 <div className="flex items-center gap-3 font-mono">
                   {typeof r.accuracy === 'number' && (
                     <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                      <CheckCircle2 size={13} /> {(r.accuracy * 100).toFixed(1)}%
+                      <CheckCircle2 size={13} /> {r.accuracy <= 1 ? `${(r.accuracy * 100).toFixed(1)}%` : r.accuracy.toFixed(3)}
                     </span>
                   )}
                 </div>

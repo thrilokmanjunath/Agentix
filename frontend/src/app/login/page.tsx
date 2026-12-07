@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useSession } from 'next-auth/react';
-import { loginWithCredentials } from '@/app/actions/auth';
+import { loginWithCredentials, requestPasswordResetAction, completePasswordResetAction } from '@/app/actions/auth';
 import { completeOwnerRecoveryAction, requestOwnerRecoveryAction } from '@/lib/authDesktopActions';
 import {
   ArrowRight,
@@ -57,6 +57,52 @@ function LoginFormContent() {
 
   const [recovery, setRecovery] = useState<{ location: string; code: string; password: string } | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [resetToken, setResetToken] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+
+  useEffect(() => {
+    const rt = searchParams.get('reset_token');
+    if (rt) {
+      setResetToken(rt);
+      setForgotOpen(true);
+    }
+  }, [searchParams]);
+
+  const handleRequestWebReset = async () => {
+    if (isLoading) return;
+    setIsLoading(true);
+    setErrorMessage(null);
+    setRecoveryNotice(null);
+    const res = await requestPasswordResetAction(email);
+    setIsLoading(false);
+    if (!res.success) {
+      setErrorMessage(res.error || 'Could not initiate password reset.');
+      return;
+    }
+    setRecoveryNotice(res.message || 'If an account exists, reset instructions have been issued.');
+  };
+
+  const handleCompleteWebReset = async () => {
+    if (isLoading || !resetToken.trim()) return;
+    if (resetNewPassword.length < 8) {
+      setErrorMessage('New password must be at least 8 characters.');
+      return;
+    }
+    setIsLoading(true);
+    setErrorMessage(null);
+    const res = await completePasswordResetAction(resetToken, resetNewPassword);
+    setIsLoading(false);
+    if (!res.success) {
+      setErrorMessage(res.error || 'Invalid or expired reset token.');
+      return;
+    }
+    setForgotOpen(false);
+    setResetToken('');
+    setResetNewPassword('');
+    setPassword('');
+    setRecoveryNotice(res.message || 'Password updated. Sign in with your new password.');
+  };
 
   const handleStartRecovery = async () => {
     if (isLoading) return;
@@ -366,6 +412,55 @@ function LoginFormContent() {
                   </div>
                 )}
 
+                {forgotOpen && !isDesktop && mode === 'login' && (
+                  <div className="rounded-xl border border-[var(--border-subtle)] p-3.5 flex flex-col gap-2.5 text-xs bg-[var(--surface-secondary)]/50">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[var(--text-primary)]">Reset Password</span>
+                      <button
+                        type="button"
+                        onClick={() => setForgotOpen(false)}
+                        className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <p className="text-[var(--text-secondary)]">
+                      Enter your institutional email above to request a single-use reset link, or paste your reset token below.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleRequestWebReset}
+                      disabled={isLoading || !email.trim()}
+                      className="py-2 px-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--background)] text-[var(--text-primary)] font-semibold disabled:opacity-60 cursor-pointer"
+                    >
+                      Send Reset Instructions
+                    </button>
+                    <input
+                      type="text"
+                      value={resetToken}
+                      onChange={(e) => setResetToken(e.target.value)}
+                      placeholder="Paste reset token"
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] font-mono"
+                    />
+                    <input
+                      type="password"
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      placeholder="New password (min. 8 characters)"
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCompleteWebReset}
+                      disabled={isLoading || !resetToken.trim() || resetNewPassword.length < 8}
+                      className="py-2 rounded-xl bg-[var(--accent-primary)] text-white font-semibold disabled:opacity-60 cursor-pointer"
+                    >
+                      Confirm New Password
+                    </button>
+                  </div>
+                )}
+
                 {/* Google Sign-In Button */}
                 <GoogleSignInButton
                   text={mode === 'login' ? 'Continue with Google' : 'Sign up with Google'}
@@ -436,9 +531,17 @@ function LoginFormContent() {
                       <label className="text-xs font-semibold text-[var(--text-primary)]" htmlFor="password">
                         Password
                       </label>
-                      {mode === 'register' && (
+                      {mode === 'register' ? (
                         <span className="text-[10px] text-[var(--text-muted)] font-mono">Min. 8 characters</span>
-                      )}
+                      ) : !isDesktop ? (
+                        <button
+                          type="button"
+                          onClick={() => setForgotOpen((prev) => !prev)}
+                          className="text-[10px] text-[var(--accent-primary)] hover:underline font-medium cursor-pointer"
+                        >
+                          Forgot password?
+                        </button>
+                      ) : null}
                     </div>
                     <div className="relative flex items-center">
                       <input

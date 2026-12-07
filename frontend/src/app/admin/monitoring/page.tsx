@@ -2,22 +2,22 @@
 
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Server, Cpu, HardDrive, Zap, CheckCircle2, RefreshCw } from 'lucide-react';
+import { Server, CheckCircle2, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { backendFetch } from '@/lib/backendClient';
 
 export default function MonitoringPage() {
-  const [cpuPercent, setCpuPercent] = useState<number>(11.5);
-  const [ramPercent, setRamPercent] = useState<number>(66.9);
-  const [ramTotal, setRamTotal] = useState<number>(16.0);
-  const [ramAvailable, setRamAvailable] = useState<number>(5.3);
-  const [diskPercent, setDiskPercent] = useState<number>(16.7);
-  const [diskFree, setDiskFree] = useState<number>(58.7);
-  const [diskTotal, setDiskTotal] = useState<number>(228.3);
-  const [osName, setOsName] = useState<string>('Darwin arm64');
-  const [cores, setCores] = useState<number>(10);
-  const [ollamaOnline, setOllamaOnline] = useState<boolean>(true);
+  const [cpuPercent, setCpuPercent] = useState<number | null>(null);
+  const [ramPercent, setRamPercent] = useState<number | null>(null);
+  const [ramTotal, setRamTotal] = useState<number | null>(null);
+  const [ramAvailable, setRamAvailable] = useState<number | null>(null);
+  const [diskPercent, setDiskPercent] = useState<number | null>(null);
+  const [diskFree, setDiskFree] = useState<number | null>(null);
+  const [diskTotal, setDiskTotal] = useState<number | null>(null);
+  const [osName, setOsName] = useState<string>('—');
+  const [cores, setCores] = useState<number | null>(null);
+  const [ollamaOnline, setOllamaOnline] = useState<boolean | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   const fetchHealth = async () => {
@@ -35,7 +35,7 @@ export default function MonitoringPage() {
         if (d?.disk?.usage_percent !== undefined) setDiskPercent(d.disk.usage_percent);
         if (d?.disk?.free_gb !== undefined) setDiskFree(d.disk.free_gb);
         if (d?.disk?.total_gb !== undefined) setDiskTotal(d.disk.total_gb);
-        if (d?.system?.os) setOsName(`${d.system.os} ${d.system.machine || 'arm64'}`);
+        if (d?.system?.os) setOsName(`${d.system.os} ${d.system.machine || ''}`.trim());
         if (d?.ollama?.online !== undefined) setOllamaOnline(d.ollama.online);
       }
     } catch (e) {
@@ -54,35 +54,35 @@ export default function MonitoringPage() {
   const metrics = [
     {
       label: 'CPU Usage',
-      value: `${cpuPercent}%`,
-      detail: `${cores} Physical Cores (${osName})`,
+      value: cpuPercent !== null ? `${cpuPercent}%` : '—',
+      detail: `${cores ?? '—'} Physical Cores (${osName})`,
       accent: 'text-[var(--accent-primary)]',
       bar: 'bg-[var(--accent-primary)]',
-      width: `${Math.min(100, Math.max(5, cpuPercent))}%`,
+      width: `${Math.min(100, Math.max(0, cpuPercent ?? 0))}%`,
     },
     {
       label: 'Unified Memory (RAM)',
-      value: `${ramPercent}%`,
-      detail: `${ramAvailable.toFixed(1)} GB Available / ${ramTotal} GB Total`,
+      value: ramPercent !== null ? `${ramPercent}%` : '—',
+      detail: `${ramAvailable !== null ? ramAvailable.toFixed(1) : '—'} GB Available / ${ramTotal ?? '—'} GB Total`,
       accent: 'text-amber-600 dark:text-amber-400',
       bar: 'bg-amber-500',
-      width: `${Math.min(100, Math.max(5, ramPercent))}%`,
+      width: `${Math.min(100, Math.max(0, ramPercent ?? 0))}%`,
     },
     {
       label: 'Persistent Storage',
-      value: `${diskPercent}%`,
-      detail: `${diskFree.toFixed(1)} GB Free / ${diskTotal.toFixed(1)} GB Total`,
+      value: diskPercent !== null ? `${diskPercent}%` : '—',
+      detail: `${diskFree !== null ? diskFree.toFixed(1) : '—'} GB Free / ${diskTotal !== null ? diskTotal.toFixed(1) : '—'} GB Total`,
       accent: 'text-emerald-600 dark:text-emerald-400',
       bar: 'bg-emerald-500',
-      width: `${Math.min(100, Math.max(5, diskPercent))}%`,
+      width: `${Math.min(100, Math.max(0, diskPercent ?? 0))}%`,
     },
     {
       label: 'Inference Engine Load',
-      value: ollamaOnline ? 'Ollama Online' : 'Cloud Fallback',
-      detail: 'Local Qwen2.5 / Researcher-M4 Daemon',
+      value: ollamaOnline === null ? 'Checking...' : ollamaOnline ? 'Ollama Online' : 'Offline / Cloud',
+      detail: 'Local Ollama Daemon & Configured Providers',
       accent: 'text-sky-600 dark:text-sky-400',
       bar: 'bg-sky-500',
-      width: '100%',
+      width: ollamaOnline ? '100%' : '15%',
     },
   ];
 
