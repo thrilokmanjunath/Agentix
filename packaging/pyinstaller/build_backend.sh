@@ -82,8 +82,12 @@ chmod +x "${RAW_BINARY}"
 
 # Copy to Tauri sidecar location with standard Tauri binary naming format
 TARGET_BINARY="${TAURI_BIN_DIR}/agentix-backend-${TRIPLE}${EXT}"
+rm -f "${TARGET_BINARY}"
 cp -f "${RAW_BINARY}" "${TARGET_BINARY}"
 chmod +x "${TARGET_BINARY}"
+if [ "${OS}" = "Darwin" ]; then
+    codesign --force -s - "${TARGET_BINARY}" >/dev/null 2>&1 || true
+fi
 
 echo "=== [AGENTIX] Desktop Backend Built Successfully ==="
 echo "Raw Binary:    ${RAW_BINARY} ($(du -sh "${RAW_BINARY}" | cut -f1))"

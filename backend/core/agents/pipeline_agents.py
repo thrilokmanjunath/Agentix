@@ -34,6 +34,17 @@ class UploadAgent(BaseAgent[PipelineInput, PipelineOutput]):
             raise FileNotFoundError(f"File not found: {validated_data.file_path}")
         return PipelineOutput(status="success", message="Uploaded successfully", result={"file_path": validated_data.file_path})
         
+    def cleanup(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        pass
+
+# 2. Parser Agent
+class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
+    def validate(self, data: Any) -> PipelineInput:
+        return PipelineInput(**data) if isinstance(data, dict) else data
+
     @staticmethod
     def _try_stream_jsonl(file_path: str, parquet_path: str, ingest: Dict[str, Any]) -> bool:
         from core import jobs
@@ -46,17 +57,6 @@ class UploadAgent(BaseAgent[PipelineInput, PipelineOutput]):
         except StreamingUnsupported as exc:
             logger.info(f"[ParserAgent] JSONL needs the pandas loader ({exc}); falling back")
             return False
-
-    def cleanup(self) -> None:
-        pass
-        
-    def rollback(self) -> None:
-        pass
-
-# 2. Parser Agent
-class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
-    def validate(self, data: Any) -> PipelineInput:
-        return PipelineInput(**data) if isinstance(data, dict) else data
         
     def execute(self, validated_data: PipelineInput, engine: ProcessingEngine) -> PipelineOutput:
         from core import jobs
@@ -148,7 +148,7 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
 
     def cleanup(self) -> None:
         pass
-        
+
     def rollback(self) -> None:
         pass
 
@@ -215,7 +215,7 @@ class CleaningAgent(BaseAgent[PipelineInput, PipelineOutput]):
 
     def cleanup(self) -> None:
         pass
-        
+
     def rollback(self) -> None:
         pass
 
@@ -263,7 +263,7 @@ class EDAAgent(BaseAgent[PipelineInput, PipelineOutput]):
 
     def cleanup(self) -> None:
         pass
-        
+
     def rollback(self) -> None:
         pass
 
@@ -328,7 +328,7 @@ class FeatureEngineeringAgent(BaseAgent[PipelineInput, PipelineOutput]):
 
     def cleanup(self) -> None:
         pass
-        
+
     def rollback(self) -> None:
         pass
 
@@ -410,7 +410,7 @@ class TrainingAgent(BaseAgent[PipelineInput, PipelineOutput]):
 
     def cleanup(self) -> None:
         pass
-        
+
     def rollback(self) -> None:
         pass
 
@@ -476,7 +476,7 @@ class EvaluationAgent(BaseAgent[PipelineInput, PipelineOutput]):
 
     def cleanup(self) -> None:
         pass
-        
+
     def rollback(self) -> None:
         pass
 
@@ -516,6 +516,6 @@ class ReportAgent(BaseAgent[PipelineInput, PipelineOutput]):
 
     def cleanup(self) -> None:
         pass
-        
+
     def rollback(self) -> None:
         pass

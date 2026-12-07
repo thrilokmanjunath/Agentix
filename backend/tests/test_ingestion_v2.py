@@ -419,3 +419,28 @@ def test_exact_quartiles_converge_on_heavily_tied_columns(tmp_path):
         if iqr > 0:
             exp += int(((s < q1 - 1.5 * iqr) | (s > q3 + 1.5 * iqr)).sum())
     assert prof["outliers"] == exp
+
+
+def test_large_jsonl_upload_takes_streaming_path_end_to_end(monkeypatch):
+    """Regression: the streaming helper was defined on UploadAgent, so every JSONL
+    upload above the streaming threshold failed in ParserAgent with AttributeError.
+    The converter had a unit test; the agent path did not."""
+    import json as _json
+    import core.engines.columnar as columnar
+
+    monkeypatch.setattr(columnar, "JSONL_STREAM_MIN_BYTES", 1)  # force the streaming branch
+    rows = [{"id": i, "amount": (None if i % 40 == 0 else i * 1.5), "region": ["n", "s"][i % 2], "label": i % 3 == 0}
+            for i in range(3000)]
+    rows += rows[:10]  # 10 duplicate rows
+    data = "".join(_json.dumps(r) + "\n" for r in rows).encode()
+    r, n = _init(data, name="big.jsonl")
+    uid = r.json()["upload_id"]
+    for i in range(n):
+        assert _send(uid, data, i).status_code == 200
+    done = client.post("/api/v1/dataset/upload/complete", json={"upload_id": uid, "file_name": "big.jsonl"}).json()
+    job = client.get(f"/api/v1/jobs/{done['job_id']}").json()
+    assert job["status"] == "completed", job.get("error")
+    ingest = job["result"]["ParserAgent"]["result"]
+    assert "arrow" in str(ingest.get("ingest") or ingest).lower()
+    prof = job["result"]["ProfilingAgent"]
+    assert prof["rows"] == 3010 and prof["duplicates"] == 10

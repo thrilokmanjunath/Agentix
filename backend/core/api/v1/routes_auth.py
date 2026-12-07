@@ -315,9 +315,27 @@ def change_password(
     return {"success": True, "revoked_sessions": revoked}
 
 @router.post("/logout")
-def logout_session(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Revoke active server-side session records for the authenticated user."""
-    revoke_user_sessions(db, current_user.id)
+def logout_session(
+    all_sessions: bool = False,
+    token: Optional[str] = Depends(oauth2_scheme),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Revoke the current server-side session (or all sessions if requested)."""
+    sid = current_session_id(token)
+    if all_sessions or not sid:
+        revoke_user_sessions(db, current_user.id)
+    else:
+        db.query(UserSession).filter(
+            UserSession.id == sid,
+            UserSession.user_id == current_user.id,
+        ).update({"revoked": True}, synchronize_session=False)
+        # Keep tokens_valid_after updated for legacy sessionless tokens without invalidating other sid-bound sessions.
+        db.query(User).filter(User.id == current_user.id).update(
+            {"tokens_valid_after": datetime.now(timezone.utc).replace(tzinfo=None)},
+            synchronize_session=False,
+        )
+        db.commit()
     return {"success": True}
 
 @router.get("/me")

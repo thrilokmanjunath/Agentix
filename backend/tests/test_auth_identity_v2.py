@@ -371,3 +371,20 @@ def test_web_sessionless_tokens_revoked_by_logout():
     tok = _login(e).json()["access_token"]
     client.post("/api/v1/auth/logout", headers=_auth(tok))
     assert client.get("/api/v1/auth/me", headers=_auth(old)).status_code == 401
+
+
+def test_logout_revokes_only_current_session_unless_all_requested():
+    e = _email("multisess")
+    tok_a = _register(e).json()["access_token"]
+    tok_b = _login(e).json()["access_token"]
+    assert client.get("/api/v1/auth/me", headers=_auth(tok_a)).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=_auth(tok_b)).status_code == 200
+
+    assert client.post("/api/v1/auth/logout", headers=_auth(tok_a)).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=_auth(tok_a)).status_code == 401
+    assert client.get("/api/v1/auth/me", headers=_auth(tok_b)).status_code == 200
+
+    tok_c = _login(e).json()["access_token"]
+    assert client.post("/api/v1/auth/logout?all_sessions=true", headers=_auth(tok_b)).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=_auth(tok_b)).status_code == 401
+    assert client.get("/api/v1/auth/me", headers=_auth(tok_c)).status_code == 401

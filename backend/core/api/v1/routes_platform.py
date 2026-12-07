@@ -293,13 +293,26 @@ def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(set_
                 detail=f"Dataset '{req.dataset_name}' data files not found. Please upload and parse the dataset first.",
             )
 
+        import tempfile
         import pandas as pd
         from core.automl.engine import automl_engine
+        from core.engines.columnar import ml_max_rows, parquet_shape, sample_parquet
 
-        if parquet_path.endswith(".parquet"):
-            df = pd.read_parquet(parquet_path)
+        working_pq = dataset_info.get("ml_working_path")
+        if working_pq and os.path.exists(working_pq):
+            df = pd.read_parquet(working_pq)
+        elif parquet_path.endswith(".parquet"):
+            num_rows, _ = parquet_shape(parquet_path)
+            cap = ml_max_rows()
+            if num_rows > cap:
+                with tempfile.TemporaryDirectory() as tmp_ml_dir:
+                    sampled_pq = os.path.join(tmp_ml_dir, "automl_sample.parquet")
+                    sample_parquet(parquet_path, sampled_pq, cap)
+                    df = pd.read_parquet(sampled_pq)
+            else:
+                df = pd.read_parquet(parquet_path)
         else:
-            df = pd.read_csv(parquet_path)
+            df = pd.read_csv(parquet_path, nrows=ml_max_rows())
 
         target = req.target_column or (getattr(dataset, "target_column", None) if dataset else None) or dataset_info.get("target_column")
 
