@@ -2,8 +2,7 @@
 
 Everything here streams record batches through Apache Arrow so peak memory is
 proportional to the batch size (and, for profiling, to ONE column at a time),
-never to the whole dataset. Complexity notes live in
-docs/engineering/ALGORITHM_COMPLEXITY_REGISTER.md.
+never to the whole dataset.
 
 * ``csv_to_parquet``  – O(N·C) time, O(block) memory. pandas ``read_csv`` held
   the full frame plus a per-cell Python ``str()`` copy (≈10-40× file size).

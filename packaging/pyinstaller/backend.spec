@@ -248,8 +248,7 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 # Build layout. Default stays "onefile" (single externalBin, unchanged for the
 # Windows .bat and current Tauri config). AGENTIX_PYI_MODE=onedir produces a
-# folder build that starts without decompressing the whole archive on every
-# launch (see docs/engineering/PERFORMANCE_OPTIMIZATION_REPORT.md).
+# folder build that starts without decompressing the whole archive on every launch.
 _PYI_MODE = os.environ.get("AGENTIX_PYI_MODE", "onefile").lower()
 
 if _PYI_MODE == "onedir":
