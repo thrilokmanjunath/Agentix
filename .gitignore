@@ -100,3 +100,6 @@ release/*.exe
 desktop/dist/**/*.dmg
 desktop/dist/**/*.msi
 desktop/dist/**/*.exe
+
+# Local agent / tool scratch state
+.superpowers/

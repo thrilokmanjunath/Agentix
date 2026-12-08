@@ -93,7 +93,7 @@ def migrate_identity_engine(
     if not need:
         # report the current owner for visibility
         with engine.connect() as conn:
-            row = conn.execute(text("SELECT id FROM users WHERE role='owner' AND is_active=1 ORDER BY created_at LIMIT 1")).first()
+            row = conn.execute(text("SELECT id FROM users WHERE role='owner' AND is_active=TRUE ORDER BY created_at LIMIT 1")).first()
             report["owner_id"] = row[0] if row else None
         return report
 
@@ -106,7 +106,7 @@ def migrate_identity_engine(
         if plan["owner_id"]:
             conn.execute(text("UPDATE users SET role='owner' WHERE id=:i"), {"i": plan["owner_id"]})
         if disable_demo_admin and plan["demo_active"]:
-            conn.execute(text("UPDATE users SET is_active=0 WHERE id='default-user'"))
+            conn.execute(text("UPDATE users SET is_active=FALSE WHERE id='default-user'"))
             report["demo_admin_disabled"] = True
     report.update(changed=True, owner_id=plan["owner_id"], normalised=plan["normalise"])
     logger.warning(

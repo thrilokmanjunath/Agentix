@@ -45,13 +45,19 @@ def test_verify_google_claims_rejects_mismatched_audience():
             "exp": now + 3600,
         }, client_id="real-client-id")
 
+def _delete_user_by_email(db, email: str) -> None:
+    user = db.query(User).filter(User.email == email).first()
+    if user:
+        db.delete(user)
+        db.commit()
+
+
 def test_resolve_or_create_google_user():
     from core.auth.google_oauth import resolve_or_create_google_user
     db = SessionLocal()
     test_email = "test-oauth-resolution@agentix.com"
     try:
-        db.query(User).filter(User.email == test_email).delete()
-        db.commit()
+        _delete_user_by_email(db, test_email)
 
         claims = {
             "iss": "https://accounts.google.com",
@@ -71,6 +77,5 @@ def test_resolve_or_create_google_user():
         assert created_again is False
         assert existing_user.id == user.id
     finally:
-        db.query(User).filter(User.email == test_email).delete()
-        db.commit()
+        _delete_user_by_email(db, test_email)
         db.close()
