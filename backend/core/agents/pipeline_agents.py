@@ -156,6 +156,13 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
 _NUMERIC_TEXT_SHARE = 0.95
 
 
+def _is_text(series: pd.Series) -> bool:
+    """True for text columns under pandas 2 (object / "string") and pandas 3 ("str")."""
+    return not pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series) and (
+        pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series)
+    )
+
+
 def _coerce_numeric_text_columns(df: pd.DataFrame, exclude: set) -> Dict[str, Any]:
     """Turn text columns that are really numbers into numbers, in place.
 
@@ -166,8 +173,8 @@ def _coerce_numeric_text_columns(df: pd.DataFrame, exclude: set) -> Dict[str, An
     blanks become missing values and are reported.
     """
     changed: Dict[str, Any] = {}
-    for col in df.select_dtypes(include=["object", "string"]).columns:
-        if col in exclude:
+    for col in df.columns:
+        if col in exclude or not _is_text(df[col]):
             continue
         text = df[col].astype("string").str.strip()
         blank = text.isna() | (text == "")
@@ -202,7 +209,7 @@ def _identifier_columns(df: pd.DataFrame, exclude: set) -> List[str]:
         s = df[col]
         uniq = s.nunique(dropna=True)
         name = str(col).lower()
-        if s.dtype == object or str(s.dtype).startswith("string"):
+        if _is_text(s):
             if uniq >= 0.9 * n:
                 out.append(col)
         elif pd.api.types.is_integer_dtype(s) and uniq == n and (name == "id" or name.endswith("_id") or name.endswith("id")):
