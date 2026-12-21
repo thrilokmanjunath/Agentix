@@ -120,7 +120,7 @@ export default function LLMManagerPage() {
               <span
                 className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
                   p.status === 'Online' || p.status === 'Key Ready'
-                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                    ? 'bg-[var(--success-soft)] text-[var(--success)] border-[var(--success)]/20'
                     : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
                 }`}
               >

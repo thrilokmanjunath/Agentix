@@ -2,6 +2,7 @@ import React from 'react';
 import { Loader2 } from 'lucide-react';
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  /** primary = the one main action on a screen; secondary/outline/ghost for the rest. */
   variant?: 'teal' | 'gold' | 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
   size?: 'sm' | 'md' | 'lg';
   isLoading?: boolean;
@@ -10,6 +11,21 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   children: React.ReactNode;
   className?: string;
 }
+
+const SIZES = {
+  // Heights follow Fitts's law: 32px minimum target, 40px for primary flows.
+  sm: 'h-8 px-3 text-[13px] gap-1.5',
+  md: 'h-9 px-3.5 text-sm gap-2',
+  lg: 'h-10 px-5 text-sm gap-2',
+};
+
+const VARIANTS = {
+  primary: 'bg-[var(--accent-primary)] text-[var(--accent-foreground)] border border-[var(--accent-primary)] hover:bg-[var(--accent-hover)] hover:border-[var(--accent-hover)]',
+  secondary: 'bg-[var(--surface-secondary)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)]',
+  outline: 'bg-transparent text-[var(--text-primary)] border border-[var(--border-strong)] hover:bg-[var(--surface-secondary)]',
+  ghost: 'bg-transparent text-[var(--text-secondary)] border border-transparent hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]',
+  danger: 'bg-transparent text-[var(--danger)] border border-[var(--danger)]/40 hover:bg-[var(--danger-soft)]',
+};
 
 export function Button({
   variant = 'secondary',
@@ -22,32 +38,15 @@ export function Button({
   disabled,
   ...props
 }: ButtonProps) {
-  let sizeStyles = 'px-4 py-2 text-sm';
-  if (size === 'sm') sizeStyles = 'px-3 py-1.5 text-xs';
-  if (size === 'lg') sizeStyles = 'px-6 py-2.5 text-base';
-
-  let variantStyles = 'bg-[var(--surface-secondary)] hover:bg-[var(--surface-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]';
-  if (variant === 'teal' || variant === 'gold' || variant === 'primary') {
-    variantStyles = 'bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-foreground)] font-medium border border-[var(--accent-primary)] shadow-sm hover:shadow-md transition-all';
-  } else if (variant === 'outline') {
-    variantStyles = 'bg-transparent hover:bg-[var(--surface-secondary)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)]';
-  } else if (variant === 'ghost') {
-    variantStyles = 'bg-transparent hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent';
-  } else if (variant === 'danger') {
-    variantStyles = 'bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/30';
-  }
-
+  const v = variant === 'teal' || variant === 'gold' ? 'primary' : variant;
   return (
     <button
       disabled={disabled || isLoading}
-      className={`inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-all duration-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed select-none ${sizeStyles} ${variantStyles} ${className}`}
+      aria-busy={isLoading || undefined}
+      className={`inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md font-medium transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed select-none ${SIZES[size]} ${VARIANTS[v]} ${className}`}
       {...props}
     >
-      {isLoading ? (
-        <Loader2 size={size === 'sm' ? 14 : 16} className="animate-spin text-current" />
-      ) : (
-        leftIcon
-      )}
+      {isLoading ? <Loader2 size={size === 'sm' ? 14 : 16} className="animate-spin" /> : leftIcon}
       <span>{children}</span>
       {!isLoading && rightIcon}
     </button>

@@ -1,5 +1,5 @@
 const GITHUB_REPO = 'thrilokmanjunath/Agentix';
-const DEFAULT_RELEASE_TAG = 'v1.2.0';
+const DEFAULT_RELEASE_TAG = 'v1.3.0';
 
 export interface ResolvedReleaseAsset {
   url: string;

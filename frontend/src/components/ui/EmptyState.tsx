@@ -13,35 +13,19 @@ export interface EmptyStateProps {
   className?: string;
 }
 
-export function EmptyState({
-  icon: Icon,
-  title,
-  description,
-  actionLabel,
-  actionHref,
-  onAction,
-  className = '',
-}: EmptyStateProps) {
+export function EmptyState({ icon: Icon, title, description, actionLabel, actionHref, onAction, className = '' }: EmptyStateProps) {
   return (
-    <div
-      className={`flex flex-col items-center justify-center p-12 text-center rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40 backdrop-blur-sm ${className}`}
-    >
-      <div className="w-14 h-14 rounded-2xl bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/25 flex items-center justify-center text-[var(--accent-primary)] mb-4 shadow-sm">
-        <Icon size={26} strokeWidth={1.75} />
-      </div>
-      <h4 className="text-base font-semibold text-[var(--text-primary)] mb-1 font-heading">{title}</h4>
-      <p className="text-sm text-[var(--text-secondary)] max-w-sm mb-6 leading-relaxed">
-        {description}
-      </p>
+    <div className={`flex flex-col items-center justify-center px-8 py-12 text-center rounded-lg border border-dashed border-[var(--border-strong)] ${className}`}>
+      <Icon size={22} strokeWidth={1.5} className="text-[var(--text-muted)] mb-3" aria-hidden />
+      <h4 className="text-[15px] font-semibold text-[var(--text-primary)] mb-1">{title}</h4>
+      <p className="text-sm text-[var(--text-secondary)] max-w-sm mb-5 leading-relaxed">{description}</p>
       {actionLabel && actionHref && (
         <Link href={actionHref}>
-          <Button variant="primary" size="sm">
-            {actionLabel}
-          </Button>
+          <Button variant="primary">{actionLabel}</Button>
         </Link>
       )}
       {actionLabel && !actionHref && onAction && (
-        <Button variant="primary" size="sm" onClick={onAction}>
+        <Button variant="primary" onClick={onAction}>
           {actionLabel}
         </Button>
       )}

@@ -198,7 +198,13 @@ def get_current_user(token: Optional[str] = Depends(oauth2_scheme), db: Session 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account disabled")
     return user
 
-def set_user_context(user: User = Depends(get_current_user)):
+async def set_user_context(user: User = Depends(get_current_user)):
+    # Must be async. FastAPI runs a sync dependency in a worker thread with a
+    # COPY of the request context, so a ContextVar set there is lost before
+    # the endpoint runs: every route that relied on this dependency alone
+    # (predict, chat, workflow status, the /dataset, /platform, /documents and
+    # /jobs routers) was executing as "guest_user". An async dependency runs in
+    # the request's own context, which sync endpoints then inherit.
     current_user_id.set(user.id)
     current_user_role.set(user.role or "user")
     return user

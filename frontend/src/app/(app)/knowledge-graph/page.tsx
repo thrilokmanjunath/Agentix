@@ -1,8 +1,8 @@
 "use client";
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { Network, Loader2, Sparkles, Layers } from 'lucide-react';
-import { usePlatformStore } from '@/store/platformStore';
+import { Network, Loader2, Layers } from 'lucide-react';
+import { usePlatformStore, displayDatasetName } from '@/store/platformStore';
 import { backendFetch } from '@/lib/backendClient';
 import { useAiPersona } from '@/hooks/useAiPersona';
 import Link from 'next/link';
@@ -16,7 +16,6 @@ import {
   MarkerType
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 
@@ -52,16 +51,15 @@ export default function KnowledgeGraphPage() {
       graphNodes.push({
         id: 'dataset',
         position: { x: 400, y: 50 },
-        data: { label: `📦 ${datasetName}\n[Active Repository]` },
+        data: { label: `${displayDatasetName(datasetName)}\nOpen dataset` },
         style: { 
-          background: 'linear-gradient(135deg, #1e293b, #0f172a)', 
-          color: '#f8fafc', 
+          background: 'var(--surface-primary)', 
+          color: 'var(--text-primary)', 
           padding: '16px 24px', 
-          borderRadius: '16px', 
-          fontSize: '13px', 
+          borderRadius: '6px', 
+          fontSize: '12px', 
           fontWeight: 700,
-          border: '1px solid rgba(212, 175, 55, 0.4)',
-          boxShadow: '0 8px 30px rgba(0, 0, 0, 0.5), 0 0 15px rgba(212, 175, 55, 0.2)',
+          border: '1.5px solid var(--accent-primary)',
           whiteSpace: 'pre-line' as any
         }
       });
@@ -72,13 +70,13 @@ export default function KnowledgeGraphPage() {
       graphNodes.push({
         id: 'profile',
         position: { x: 100, y: 220 },
-        data: { label: `📋 Profile Telemetry\n${currentProfile.rows ? Number(currentProfile.rows).toLocaleString() : 0} rows × ${currentProfile.cols || 0} cols` },
+        data: { label: `Profile Telemetry\n${currentProfile.rows ? Number(currentProfile.rows).toLocaleString() : 0} rows × ${currentProfile.cols || 0} cols` },
         style: { 
-          background: '#091e17', 
-          border: '1px solid #10b981', 
-          color: '#ecfdf5',
+          background: 'var(--surface-primary)', 
+          border: '1px solid var(--border-strong)', 
+          color: 'var(--text-primary)',
           padding: '12px 18px', 
-          borderRadius: '12px', 
+          borderRadius: '6px', 
           fontSize: '12px', 
           fontWeight: 600, 
           whiteSpace: 'pre-line' as any 
@@ -89,8 +87,8 @@ export default function KnowledgeGraphPage() {
         source: 'dataset', 
         target: 'profile', 
         animated: true, 
-        style: { stroke: '#10b981', strokeWidth: 1.5 }, 
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#10b981' } 
+        style: { stroke: 'var(--border-strong)', strokeWidth: 1.5 }, 
+        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--border-strong)' } 
       });
     }
 
@@ -99,13 +97,13 @@ export default function KnowledgeGraphPage() {
       graphNodes.push({
         id: 'automl',
         position: { x: 700, y: 220 },
-        data: { label: `🤖 AutoML Engine\n${currentAutoML.problem_type || 'Tabular'}: ${currentAutoML.best_model || 'Pipeline Ready'}` },
+        data: { label: `AutoML Engine\n${currentAutoML.problem_type || 'Tabular'}: ${currentAutoML.best_model || 'Pipeline Ready'}` },
         style: { 
-          background: '#231804', 
-          border: '1px solid #f59e0b', 
-          color: '#fef3c7',
+          background: 'var(--surface-primary)', 
+          border: '1px solid var(--border-strong)', 
+          color: 'var(--text-primary)',
           padding: '12px 18px', 
-          borderRadius: '12px', 
+          borderRadius: '6px', 
           fontSize: '12px', 
           fontWeight: 600, 
           whiteSpace: 'pre-line' as any 
@@ -116,8 +114,8 @@ export default function KnowledgeGraphPage() {
         source: 'dataset', 
         target: 'automl', 
         animated: true, 
-        style: { stroke: '#f59e0b', strokeWidth: 1.5 }, 
-        markerEnd: { type: MarkerType.ArrowClosed, color: '#f59e0b' } 
+        style: { stroke: 'var(--border-strong)', strokeWidth: 1.5 }, 
+        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--border-strong)' } 
       });
 
       // Leaderboard models
@@ -127,14 +125,14 @@ export default function KnowledgeGraphPage() {
         graphNodes.push({
           id: nodeId,
           position: { x: 550 + i * 180, y: 390 },
-          data: { label: `🏆 ${model.model || `Model ${i+1}`}\nScore: ${scoreVal !== null ? scoreVal.toFixed(3) : 'N/A'}` },
+          data: { label: `${model.model || `Model ${i+1}`}\nScore: ${scoreVal !== null ? scoreVal.toFixed(3) : 'N/A'}` },
           style: { 
-            background: i === 0 ? '#1e1136' : '#0f172a', 
-            border: `1px solid ${i === 0 ? '#a855f7' : '#334155'}`, 
-            color: '#f8fafc',
+            background: 'var(--surface-primary)', 
+            border: `1px solid ${i === 0 ? 'var(--accent-primary)' : 'var(--border-strong)'}`, 
+            color: 'var(--text-primary)',
             padding: '10px 14px', 
-            borderRadius: '10px', 
-            fontSize: '11px', 
+            borderRadius: '6px', 
+            fontSize: '12px', 
             fontWeight: 600, 
             whiteSpace: 'pre-line' as any
           }
@@ -143,8 +141,8 @@ export default function KnowledgeGraphPage() {
           id: `e-automl-${nodeId}`, 
           source: 'automl', 
           target: nodeId, 
-          style: { stroke: '#a855f7', strokeWidth: 1.5 }, 
-          markerEnd: { type: MarkerType.ArrowClosed, color: '#a855f7' } 
+          style: { stroke: 'var(--border-strong)', strokeWidth: 1.5 }, 
+          markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--border-strong)' } 
         });
       });
     }
@@ -161,12 +159,12 @@ export default function KnowledgeGraphPage() {
             position: { x: 60 + idx * 175, y: 540 },
             data: { label: dn.label },
             style: {
-              background: '#18181b',
-              border: '1px solid #52525b',
-              color: '#f4f4f5',
+              background: 'var(--surface-primary)',
+              border: '1px solid var(--border-strong)',
+              color: 'var(--text-primary)',
               padding: '10px 14px',
-              borderRadius: '10px',
-              fontSize: '11px',
+              borderRadius: '6px',
+              fontSize: '12px',
               whiteSpace: 'pre-line' as any,
             },
           });
@@ -175,7 +173,7 @@ export default function KnowledgeGraphPage() {
               id: `e-kg-${dn.id}`,
               source: 'dataset',
               target: dn.id,
-              style: { stroke: '#71717a', strokeDasharray: '4 4' },
+              style: { stroke: 'var(--border-strong)', strokeDasharray: '4 4' },
             });
           }
         });
@@ -191,14 +189,14 @@ export default function KnowledgeGraphPage() {
       graphNodes.push({
         id: nodeId,
         position: { x: 60 + i * 150, y: 420 },
-        data: { label: `🧪 ${run.dataset_name || run.dataset || run.name || `Exp #${i + 1}`}\n${run.best_model || run.model || run.status || 'Recorded'}` },
+        data: { label: `${displayDatasetName(run.dataset_name || run.dataset || run.name) || `Run ${i + 1}`}\n${run.best_model || run.model || run.status || 'Recorded'}` },
         style: { 
-          background: '#082f49', 
-          border: '1px solid #0284c7', 
-          color: '#e0f2fe',
+          background: 'var(--surface-primary)', 
+          border: '1px solid var(--border-strong)', 
+          color: 'var(--text-primary)',
           padding: '10px 14px', 
-          borderRadius: '10px', 
-          fontSize: '11px', 
+          borderRadius: '6px', 
+          fontSize: '12px', 
           fontWeight: 500, 
           whiteSpace: 'pre-line' as any 
         }
@@ -208,7 +206,7 @@ export default function KnowledgeGraphPage() {
           id: `e-ds-${nodeId}`, 
           source: 'dataset', 
           target: nodeId, 
-          style: { stroke: '#0284c7', strokeDasharray: '4 4' } 
+          style: { stroke: 'var(--border-strong)', strokeDasharray: '4 4' } 
         });
       }
     });
@@ -218,16 +216,15 @@ export default function KnowledgeGraphPage() {
       graphNodes.push({
         id: 'decision-intel',
         position: { x: 380, y: 550 },
-        data: { label: isExecutive ? '✨ Strategic Recommendations\nAdaptive Institutional Memory' : '✨ Decision Intelligence\nMeta-Optimization Core' },
+        data: { label: isExecutive ? 'Recommendations' : 'Decision notes' },
         style: {
-          background: 'linear-gradient(135deg, #4a044e, #2e1065)',
-          color: '#fae8ff',
+          background: 'var(--surface-primary)',
+          color: 'var(--text-primary)',
           padding: '14px 22px', 
-          borderRadius: '14px', 
+          borderRadius: '6px', 
           fontSize: '12px', 
           fontWeight: 700,
-          border: '1px solid #d946ef', 
-          boxShadow: '0 8px 24px rgba(217, 70, 239, 0.25)', 
+          border: '1px solid var(--border-strong)', 
           whiteSpace: 'pre-line' as any
         }
       });
@@ -237,8 +234,8 @@ export default function KnowledgeGraphPage() {
           source: 'dataset', 
           target: 'decision-intel', 
           animated: true, 
-          style: { stroke: '#d946ef', strokeWidth: 1.5 }, 
-          markerEnd: { type: MarkerType.ArrowClosed, color: '#d946ef' } 
+          style: { stroke: 'var(--border-strong)', strokeWidth: 1.5 }, 
+          markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--border-strong)' } 
         });
       }
     }
@@ -258,19 +255,8 @@ export default function KnowledgeGraphPage() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800/80 pb-6">
         <div>
-          <div className="flex items-center gap-2 mb-2">
-            <Badge variant="gold">
-              <Sparkles className="w-3 h-3 mr-1" />
-              TOPOLOGICAL DATA GRAPH
-            </Badge>
-            {datasetName && (
-              <Badge variant="outline" className="font-mono text-xs">
-                {datasetName}
-              </Badge>
-            )}
-          </div>
-          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-[var(--text-primary)]">
-            Institutional Knowledge Graph
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Knowledge graph
           </h1>
           <p className="text-[var(--text-secondary)] text-sm mt-1">
             Topological map of datasets, neural architecture nodes, benchmarks, and meta-learning models.
@@ -305,7 +291,7 @@ export default function KnowledgeGraphPage() {
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] shadow-xl overflow-hidden"
+          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] overflow-hidden"
           style={{ height: 680 }}
         >
           <ReactFlow
@@ -320,11 +306,11 @@ export default function KnowledgeGraphPage() {
             <MiniMap 
               style={{ background: 'var(--surface-secondary)', border: '1px solid var(--border-subtle)', borderRadius: '8px' }}
               nodeColor={(node) => {
-                if (node.id === 'dataset') return '#168B83';
-                if (node.id === 'decision-intel') return '#d946ef';
-                if (node.id === 'automl') return '#36B5A7';
-                if (node.id === 'profile') return '#10b981';
-                return '#0284c7';
+                if (node.id === 'dataset') return 'var(--accent-primary)';
+                if (node.id === 'decision-intel') return 'var(--chart-neutral)';
+                if (node.id === 'automl') return 'var(--chart-neutral)';
+                if (node.id === 'profile') return 'var(--chart-neutral)';
+                return 'var(--chart-neutral)';
               }}
             />
           </ReactFlow>
@@ -333,12 +319,12 @@ export default function KnowledgeGraphPage() {
 
       {/* Legend */}
       <div className="flex flex-wrap items-center gap-6 p-4 rounded-xl bg-[var(--surface-secondary)]/50 border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] font-mono">
-        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-[var(--accent-primary)] shadow-sm" /> Active Dataset</div>
-        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-emerald-500" /> Profiling Node</div>
-        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-teal-500" /> AutoML Engine</div>
-        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-purple-500" /> Neural Candidates</div>
-        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-fuchsia-500" /> Meta-Learning Core</div>
-        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-sky-500" /> Historical Runs</div>
+        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-[var(--accent-primary)]" /> Active Dataset</div>
+        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-[var(--success)]" /> Profiling Node</div>
+        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-[var(--accent-primary)]" /> AutoML Engine</div>
+        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-[var(--accent-primary)]" /> Neural Candidates</div>
+        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-[var(--accent-primary)]" /> Meta-Learning Core</div>
+        <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-[var(--info)]" /> Historical Runs</div>
       </div>
     </div>
   );

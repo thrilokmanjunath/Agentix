@@ -124,8 +124,8 @@ export function DesktopRecoveryBanner() {
           role="alert"
           className={`w-full px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 text-xs ${
             status === 'error'
-              ? 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
-              : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+              ? 'bg-[var(--danger-soft)] border-[var(--danger)]/30 text-[var(--danger)] '
+              : 'bg-[var(--warning-soft)] border-[var(--warning)]/30 text-[var(--warning)] '
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -174,8 +174,8 @@ export function DesktopRecoveryBanner() {
       )}
 
       {logsOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[80vh]">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden flex flex-col max-h-[80vh]">
             <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <FileTerminal size={16} className="text-[var(--text-primary)]" />
@@ -218,7 +218,7 @@ export function DesktopRecoveryBanner() {
               {loadingLogs ? (
                 <div className="text-zinc-400">Loading sidecar logs...</div>
               ) : logs.length === 0 ? (
-                <div className="flex items-center gap-2 text-emerald-400">
+                <div className="flex items-center gap-2 text-[var(--success)]">
                   <CheckCircle2 size={14} />
                   <span>No sidecar stderr/stdout anomalies recorded yet.</span>
                 </div>

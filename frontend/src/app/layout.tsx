@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
-import { Inter, Space_Grotesk } from 'next/font/google';
+import { plexMono, plexSans } from './fonts';
 import "./globals.css";
 import { ReactQueryProvider } from "@/components/providers/ReactQueryProvider";
 import { AuthProvider } from "@/components/providers/AuthProvider";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { auth } from "@/auth";
 
-const inter = Inter({ subsets: ['latin'], variable: '--font-sans' });
-const spaceGrotesk = Space_Grotesk({ subsets: ['latin'], variable: '--font-heading' });
 
 const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ||
@@ -17,8 +15,8 @@ const siteUrl =
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
-  title: "Agentix • Institutional AI Intelligence Platform",
-  description: "Secure, customizable AI and Data Science capabilities unified in one enterprise platform.",
+  title: "Agentix: local data science and AI",
+  description: "Profile, model and explain your data on your own computer, with a local AI assistant.",
   manifest: '/manifest.webmanifest',
   icons: {
     icon: [
@@ -33,8 +31,8 @@ export const metadata: Metadata = {
     ],
   },
   openGraph: {
-    title: "Agentix • Institutional AI Intelligence Platform",
-    description: "Secure, customizable AI and Data Science capabilities unified in one enterprise platform.",
+    title: "Agentix: local data science and AI",
+    description: "Profile, model and explain your data on your own computer, with a local AI assistant.",
     url: '/',
     siteName: 'Agentix',
     type: 'website',
@@ -44,14 +42,14 @@ export const metadata: Metadata = {
         width: 1200,
         height: 630,
         type: 'image/png',
-        alt: 'Agentix • Institutional AI Intelligence Platform',
+        alt: 'Agentix: local data science and AI',
       },
     ],
   },
   twitter: {
     card: 'summary_large_image',
-    title: "Agentix • Institutional AI Intelligence Platform",
-    description: "Secure, customizable AI and Data Science capabilities unified in one enterprise platform.",
+    title: "Agentix: local data science and AI",
+    description: "Profile, model and explain your data on your own computer, with a local AI assistant.",
     images: ['/og-image.png?v=3'],
   },
 };
@@ -64,8 +62,8 @@ export default async function RootLayout({
   const session = await auth();
 
   return (
-    <html lang="en" data-theme="alabaster" className={`${inter.variable} ${spaceGrotesk.variable}`} suppressHydrationWarning>
-      <body className="antialiased font-sans bg-[var(--background)] text-[var(--text-primary)] min-h-screen w-full overflow-x-hidden selection:bg-[var(--accent-soft)] selection:text-[var(--accent-primary)]">
+    <html lang="en" data-theme="light" className={`${plexSans.variable} ${plexMono.variable}`} suppressHydrationWarning>
+      <body className="antialiased font-sans bg-[var(--background)] text-[var(--text-primary)] min-h-screen w-full overflow-x-hidden selection:bg-[var(--accent-soft)]">
         <ThemeProvider>
           <AuthProvider session={session}>
             <ReactQueryProvider>

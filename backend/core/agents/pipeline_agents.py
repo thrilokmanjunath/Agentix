@@ -152,6 +152,64 @@ class ParserAgent(BaseAgent[PipelineInput, PipelineOutput]):
     def rollback(self) -> None:
         pass
 
+
+_NUMERIC_TEXT_SHARE = 0.95
+
+
+def _coerce_numeric_text_columns(df: pd.DataFrame, exclude: set) -> Dict[str, Any]:
+    """Turn text columns that are really numbers into numbers, in place.
+
+    Exports often write a number column with a few blank cells (" "), so the
+    whole column arrives as text and was then one-hot or frequency encoded as if
+    it were a category (seen on the churn file's TotalCharges). A column is
+    converted when at least 95% of its non-blank values parse as numbers; the
+    blanks become missing values and are reported.
+    """
+    changed: Dict[str, Any] = {}
+    for col in df.select_dtypes(include=["object", "string"]).columns:
+        if col in exclude:
+            continue
+        text = df[col].astype("string").str.strip()
+        blank = text.isna() | (text == "")
+        non_blank = int((~blank).sum())
+        if non_blank == 0:
+            continue
+        parsed = pd.to_numeric(text.where(~blank), errors="coerce")
+        ok = int(parsed.notna().sum())
+        if ok / non_blank >= _NUMERIC_TEXT_SHARE:
+            df[col] = parsed.astype(float)
+            changed[col] = {
+                "blank_to_missing": int((blank & df[col].isna()).sum()),
+                "unparseable_to_missing": int(non_blank - ok),
+            }
+    return changed
+
+
+def _identifier_columns(df: pd.DataFrame, exclude: set) -> List[str]:
+    """Columns that only name a row (customer IDs, UUIDs) and carry no signal.
+
+    Text columns where nearly every value is distinct, and integer columns whose
+    name says ``id`` with every value distinct. Kept in the data and the
+    profile; left out of modelling only.
+    """
+    n = len(df)
+    if n < 50:
+        return []
+    out: List[str] = []
+    for col in df.columns:
+        if col in exclude:
+            continue
+        s = df[col]
+        uniq = s.nunique(dropna=True)
+        name = str(col).lower()
+        if s.dtype == object or str(s.dtype).startswith("string"):
+            if uniq >= 0.9 * n:
+                out.append(col)
+        elif pd.api.types.is_integer_dtype(s) and uniq == n and (name == "id" or name.endswith("_id") or name.endswith("id")):
+            out.append(col)
+    return out
+
+
 # 4. Cleaning Agent
 class CleaningAgent(BaseAgent[PipelineInput, PipelineOutput]):
     def validate(self, data: Any) -> PipelineInput:
@@ -162,6 +220,16 @@ class CleaningAgent(BaseAgent[PipelineInput, PipelineOutput]):
         parquet_path = dataset_info["parquet_path"]
         
         df = engine.compute(engine.load_dataset(parquet_path))
+        target_column = dataset_info.get("target_column")
+
+        numeric_coercions = _coerce_numeric_text_columns(df, exclude={target_column} if target_column else set())
+        identifier_columns = _identifier_columns(df, exclude={target_column} if target_column else set())
+
+        # The model gets the typed data WITHOUT these fills: AutoML's own
+        # imputer and encoders are fitted on the training split only, so filling
+        # here (with statistics that include the test rows) would leak.
+        model_input_path = f"{parquet_path}.model_input.parquet"
+        engine.save_dataset(df.drop(columns=identifier_columns), model_input_path)
 
         num_cols = df.select_dtypes(include=[np.number]).columns
         cat_cols = df.select_dtypes(exclude=[np.number]).columns
@@ -210,8 +278,17 @@ class CleaningAgent(BaseAgent[PipelineInput, PipelineOutput]):
         # Merge rather than replace - overwriting would silently drop
         # target_column (set by ParserAgent), breaking target selection
         # further down the pipeline.
-        data_service.store_dataset(validated_data.dataset_name, {**dataset_info, "parquet_path": new_parquet_path}, change_summary="Cleaned dataset")
-        return PipelineOutput(status="success", message="Cleaning complete", result={"cleaned": True, "imputation": imputation})
+        data_service.store_dataset(
+            validated_data.dataset_name,
+            {**dataset_info, "parquet_path": new_parquet_path, "model_input_path": model_input_path, "identifier_columns": identifier_columns},
+            change_summary="Cleaned dataset",
+        )
+        return PipelineOutput(status="success", message="Cleaning complete", result={
+            "cleaned": True,
+            "imputation": imputation,
+            "numeric_coercions": numeric_coercions,
+            "identifier_columns": identifier_columns,
+        })
 
     def cleanup(self) -> None:
         pass
@@ -332,6 +409,33 @@ class FeatureEngineeringAgent(BaseAgent[PipelineInput, PipelineOutput]):
     def rollback(self) -> None:
         pass
 
+def _record_model_artifact(dataset_name: str, owner_id: Optional[str], artifact_path: Optional[str]) -> None:
+    """Point the dataset at the model the pipeline just trained.
+
+    Without this, a full pipeline run trained and saved a model but /predict
+    and the XAI page still said "Run AutoML first", because only the separate
+    AutoML endpoint wrote the path.
+    """
+    if not artifact_path:
+        return
+    try:
+        from core.models.models import Dataset
+        from core.repositories.database import SessionLocal
+
+        db = SessionLocal()
+        try:
+            q = db.query(Dataset).filter_by(name=dataset_name)
+            if owner_id and owner_id not in ("guest_user", "default", "default-user"):
+                q = q.filter_by(owner_id=owner_id)
+            ds = q.order_by(Dataset.created_at.desc()).first()
+            if ds is not None:
+                ds.model_artifact_path = artifact_path
+                db.commit()
+        finally:
+            db.close()
+    except Exception as exc:  # never fail training over bookkeeping
+        logger.warning(f"Could not record model artifact for {dataset_name}: {exc}")
+
 # 7. Training Agent
 class TrainingAgent(BaseAgent[PipelineInput, PipelineOutput]):
     def validate(self, data: Any) -> PipelineInput:
@@ -339,8 +443,12 @@ class TrainingAgent(BaseAgent[PipelineInput, PipelineOutput]):
         
     def execute(self, validated_data: PipelineInput, engine: ProcessingEngine) -> PipelineOutput:
         dataset_info = data_service.get_dataset(validated_data.dataset_name)
-        parquet_path = dataset_info["parquet_path"]
-        
+        # Train on CleaningAgent's typed copy (identifiers dropped, nothing
+        # imputed or encoded): AutoML's leak-free preprocessor fits imputation
+        # and encoding on the training split. The feature-engineered file is the
+        # fallback for runs that predate that copy.
+        parquet_path = dataset_info.get("model_input_path") or dataset_info["parquet_path"]
+
         df = engine.compute(engine.load_dataset(parquet_path))
         columns = list(df.columns)
 
@@ -367,6 +475,7 @@ class TrainingAgent(BaseAgent[PipelineInput, PipelineOutput]):
         )
 
         problem_type = summary.task_type.value
+        _record_model_artifact(validated_data.dataset_name, validated_data.user_id, summary.model_artifact_path)
         best_model_name = summary.best_model
         best_score = summary.best_score
         feature_importances = summary.best_feature_importances or {}
@@ -389,6 +498,8 @@ class TrainingAgent(BaseAgent[PipelineInput, PipelineOutput]):
             "best_model": best_model_name,
             "best_score": best_score,
             "primary_metric": summary.primary_metric,
+            "attribution_method": summary.attribution_method,
+            "model_artifact_path": summary.model_artifact_path,
         }, change_summary="AutoML Multi-Candidate Training Complete")
 
         return PipelineOutput(
@@ -405,6 +516,13 @@ class TrainingAgent(BaseAgent[PipelineInput, PipelineOutput]):
                 "primary_metric": summary.primary_metric,
                 "leaderboard": leaderboard_data,
                 "recommended_candidates": recommended_candidates,
+                "attribution_method": summary.attribution_method,
+                "model_artifact_path": summary.model_artifact_path,
+                "cv_folds": summary.cv_folds,
+                "raw_columns": summary.raw_columns or [],
+                "n_features": len(summary.features or []),
+                "trained_rows": int(len(df)),
+                "test_size": 0.2,
             },
         )
 
@@ -486,33 +604,24 @@ class ReportAgent(BaseAgent[PipelineInput, PipelineOutput]):
         return PipelineInput(**data) if isinstance(data, dict) else data
 
     def execute(self, validated_data: PipelineInput, engine: ProcessingEngine) -> PipelineOutput:
-        # No PDF renderer is wired up (no library for it, and building one is a
-        # separate feature). Rather than pointing at a file that was never
-        # generated, report real summary data pulled from the actual pipeline
-        # state, and say plainly that a downloadable file isn't available yet.
-        dataset_info = data_service.get_dataset(validated_data.dataset_name) or {}
-        parquet_path = dataset_info.get("parquet_path")
+        """Assemble the run's report from the stage results stored before it.
 
-        summary: Dict[str, Any] = {
-            "dataset_name": validated_data.dataset_name,
-            "target_column": dataset_info.get("target_column"),
-            "problem_type": dataset_info.get("problem_type"),
-            "pdf_available": False,
-            "pdf_url": None,
-            "message": "PDF export is not implemented yet. The summary below reflects this run's real pipeline results.",
-        }
+        The same context feeds the Reports page and the PDF, Markdown, JSON and
+        CSV downloads (core.reports.builder), so they always agree.
+        """
+        from core.reports.builder import build_report_context
+        from core.reports.stages import latest_stage_results
 
-        shape_path = dataset_info.get("raw_parquet_path") or parquet_path
-        if shape_path:
-            try:
-                from core.engines.columnar import parquet_shape
-                r, c = parquet_shape(shape_path)  # Parquet footer only - no data load
-                summary["rows"] = int(r)
-                summary["cols"] = int(c)
-            except Exception:
-                pass
-
-        return PipelineOutput(status="success", message="Report summary generated", result=summary)
+        stages = latest_stage_results(validated_data.dataset_name, owner_id=validated_data.user_id)
+        ctx = build_report_context(
+            validated_data.dataset_name,
+            profiling=stages.get("ProfilingAgent"),
+            parser=stages.get("ParserAgent"),
+            cleaning=stages.get("CleaningAgent"),
+            training=stages.get("TrainingAgent"),
+            evaluation=stages.get("EvaluationAgent"),
+        )
+        return PipelineOutput(status="success", message="Report ready", result=ctx)
 
     def cleanup(self) -> None:
         pass

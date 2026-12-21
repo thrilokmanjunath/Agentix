@@ -30,13 +30,11 @@ import {
   CheckCircle2,
   ChevronDown,
   Cpu,
-  Lock,
   LogOut,
   User as UserIcon,
   Loader2,
   X
 } from 'lucide-react';
-import { Badge } from '@/components/ui/Badge';
 import { ThemeToggle } from '@/components/ThemeToggle';
 
 function initialsFrom(name?: string | null, email?: string | null): string {
@@ -266,20 +264,36 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const userInitials = initialsFrom(userFullName, userDisplayEmail);
 
-  const navItems = [
-    { name: 'Overview', href: '/dashboard', icon: LayoutDashboard },
-    { name: 'Data Dock', href: '/data-dock', icon: Database },
-    { name: 'Document Intelligence', href: '/documents', icon: FileSearch },
-    { name: 'AI Models & XAI', href: '/insights', icon: Lightbulb },
-    { name: 'Executive Reports', href: '/intelligence-reports', icon: FileText },
-    { name: 'AI Assistant', href: '/agent-console', icon: MessageSquare },
-    { name: 'Knowledge Graph', href: '/knowledge-graph', icon: Network },
-    { name: 'Activity History', href: '/history', icon: History },
+  // Grouped in the order work happens (data -> model -> report), at most
+  // four items per group so the list can be scanned at a glance.
+  const navGroups = [
+    {
+      label: 'Analyse',
+      items: [
+        { name: 'Overview', href: '/dashboard', icon: LayoutDashboard },
+        { name: 'Data Dock', href: '/data-dock', icon: Database },
+        { name: 'Models & explanations', href: '/insights', icon: Lightbulb },
+        { name: 'Reports', href: '/intelligence-reports', icon: FileText },
+      ],
+    },
+    {
+      label: 'Ask',
+      items: [
+        { name: 'Assistant', href: '/agent-console', icon: MessageSquare },
+        { name: 'Documents', href: '/documents', icon: FileSearch },
+        { name: 'Knowledge graph', href: '/knowledge-graph', icon: Network },
+      ],
+    },
+    {
+      label: 'Records',
+      items: [{ name: 'History', href: '/history', icon: History }],
+    },
   ];
+  const navItems = navGroups.flatMap((g) => g.items);
 
   const bottomNavItems = [
-    { name: 'Institutional Settings', href: '/settings', icon: Settings },
-    ...(isAdmin ? [{ name: 'Security & Governance', href: '/admin/brain-console', icon: Shield }] : []),
+    { name: 'Settings', href: '/settings', icon: Settings },
+    ...(isAdmin ? [{ name: 'Administration', href: '/admin/brain-console', icon: Shield }] : []),
   ];
 
   const allSearchItems = [
@@ -303,7 +317,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--background)] text-[var(--text-primary)] w-full h-full relative overflow-hidden flex flex-col font-sans transition-colors duration-200">
+    <div className="h-screen bg-[var(--background)] text-[var(--text-primary)] w-full relative overflow-hidden flex flex-col font-sans">
       <DesktopRecoveryBanner />
       {needsDesktopOnboarding && (
         <DesktopOnboardingModal
@@ -326,24 +340,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </button>
           
           <Link href="/dashboard" className="flex items-center gap-2.5 group shrink-0">
-            <div className="w-8 h-8 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center shadow-sm transition-transform group-hover:scale-105 shrink-0">
-              <AgentixLogo size={20} variant="monochrome" />
-            </div>
-            <div className="flex flex-col">
-              <span className="font-bold tracking-tight text-lg text-[var(--text-primary)] flex items-center gap-2 whitespace-nowrap">
-                AGENTIX
-                <span className="text-[10px] uppercase font-mono font-medium px-1.5 py-0.5 rounded bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/20">
-                  INSTITUTIONAL
-                </span>
-              </span>
-            </div>
+            <AgentixLogo size={20} variant="monochrome" />
+            <span className="font-semibold tracking-tight text-[15px] text-[var(--text-primary)] whitespace-nowrap">Agentix</span>
           </Link>
           
           <div className="hidden md:flex items-center gap-2 ml-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] transition-colors max-w-[165px] xl:max-w-[220px] min-w-0">
             <div className="w-4 h-4 rounded bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center font-bold text-[10px] font-mono shrink-0">
               {(workspaceName || 'A')[0]}
             </div>
-            <span className="text-xs font-medium text-[var(--text-primary)] truncate">{workspaceName || 'Institutional Workspace'}</span>
+            <span className="text-xs font-medium text-[var(--text-primary)] truncate">{workspaceName || 'My workspace'}</span>
             <ChevronDown size={12} className="text-[var(--text-secondary)] shrink-0" />
           </div>
         </div>
@@ -366,7 +371,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 router.push(allSearchItems[0].href);
               }
             }}
-            className="w-full min-w-0 pl-9 pr-12 py-2 bg-[var(--surface-secondary)]/70 hover:bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-lg text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] focus:ring-1 focus:ring-[var(--accent-primary)]/30 transition-all shadow-inner"
+            className="w-full min-w-0 pl-9 pr-12 py-2 bg-[var(--surface-secondary)]/70 hover:bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-lg text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] focus:ring-1 focus:ring-[var(--accent-primary)]/30 transition-all"
             placeholder="Search datasets, docs, pages..."
             type="text"
           />
@@ -375,8 +380,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </kbd>
 
           {searchOpen && (
-            <div className="absolute top-11 left-0 right-0 z-50 bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-xl shadow-2xl overflow-hidden max-h-80 overflow-y-auto">
-              <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[10px] font-mono uppercase text-[var(--text-secondary)]">
+            <div className="absolute top-11 left-0 right-0 z-50 bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-xl overflow-hidden max-h-80 overflow-y-auto">
+              <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
                 <span>Quick Navigation & Workspace Search</span>
                 <button type="button" onClick={() => setSearchOpen(false)} className="hover:text-[var(--text-primary)]">
                   ESC
@@ -398,7 +403,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                       className="w-full flex items-center justify-between px-3 py-2 text-left rounded-lg text-xs hover:bg-[var(--surface-secondary)] transition-colors"
                     >
                       <span className="font-medium text-[var(--text-primary)] truncate">{item.label}</span>
-                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--text-secondary)]">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--text-secondary)]">
                         {item.type}
                       </span>
                     </button>
@@ -413,22 +418,23 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <div className="flex items-center gap-2 shrink-0">
           {/* Privacy & Model Status Badges */}
           <div className="hidden lg:flex items-center gap-2 shrink-0">
-            <Badge variant="teal" size="sm" className="hidden 2xl:inline-flex whitespace-nowrap">
-              <Lock size={10} />
-              Zero Data Leakage
-            </Badge>
-            <Badge variant="local" size="sm" className="max-w-[175px] truncate whitespace-nowrap">
-              <Cpu size={10} className="shrink-0" />
+            {/* Plain status: where the assistant's model runs right now. */}
+            <span
+              className="inline-flex items-center gap-1.5 max-w-[220px] text-xs text-[var(--text-secondary)]"
+              title={systemHealth.ollamaOnline ? 'Assistant runs on this computer' : 'No local model running'}
+            >
+              <span
+                aria-hidden
+                className={`h-1.5 w-1.5 rounded-full shrink-0 ${systemHealth.ollamaOnline ? 'bg-[var(--success)]' : 'bg-[var(--text-muted)]'}`}
+              />
               <span className="truncate">
                 {systemHealth.ollamaOnline
-                  ? `LOCAL: ${systemHealth.activeModel}`
+                  ? `Local model: ${systemHealth.activeModel}`
                   : systemHealth.cloudConfigured && systemHealth.activeProvider !== 'OLLAMA'
-                  ? `${systemHealth.activeProvider}: ${systemHealth.activeModel}`
-                  : systemHealth.cloudConfigured
-                  ? 'CLOUD READY'
-                  : 'INFERENCE STANDBY'}
+                  ? `Cloud model: ${systemHealth.activeModel}`
+                  : 'No model running'}
               </span>
-            </Badge>
+            </span>
           </div>
 
           <ThemeToggle className="shrink-0" />
@@ -442,11 +448,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             >
               <Bell size={18} />
               {unreadCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-[var(--accent-primary)] rounded-full shadow-sm"></span>
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-[var(--accent-primary)] rounded-full"></span>
               )}
             </button>
             {notificationsOpen && (
-              <div className="absolute right-0 mt-2 w-80 bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl shadow-xl z-50 overflow-hidden">
+              <div className="absolute right-0 mt-2 w-80 bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl z-50 overflow-hidden">
                 <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
                   <span className="text-xs font-semibold text-[var(--text-primary)]">
                     Notifications {unreadCount > 0 ? `(${unreadCount})` : ''}
@@ -487,7 +493,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               aria-label="User Account Menu"
               aria-expanded={isProfileDropdownOpen}
             >
-              <div className="w-8 h-8 rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center font-bold text-xs shadow-md border border-[var(--accent-primary)]/30 overflow-hidden group-hover:scale-105 transition-transform">
+              <div className="w-8 h-8 rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center font-bold text-xs border border-[var(--accent-primary)]/30 overflow-hidden transition-transform">
                 {userInitials}
               </div>
               <ChevronDown size={12} className={`text-[var(--text-secondary)] transition-transform duration-200 ${isProfileDropdownOpen ? 'rotate-180' : ''}`} />
@@ -500,18 +506,18 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 8, scale: 0.95 }}
                   transition={{ duration: 0.15 }}
-                  className="absolute right-0 mt-2 w-64 rounded-2xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] shadow-2xl py-2 z-50 text-left overflow-hidden"
+                  className="absolute right-0 mt-2 w-64 rounded-2xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] py-2 z-50 text-left overflow-hidden"
                 >
                   {/* User Identity Details */}
                   <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--surface-secondary)]/40">
                     <p className="text-xs font-bold text-[var(--text-primary)] truncate">
-                      {userFullName || 'Institutional Operator'}
+                      {userFullName || 'Your profile'}
                     </p>
                     <p className="text-[11px] text-[var(--text-secondary)] font-mono truncate mt-0.5">
                       {userDisplayEmail || 'operator@institution.local'}
                     </p>
                     <div className="flex items-center gap-2 mt-2">
-                      <span className="text-[10px] uppercase font-mono font-bold px-2 py-0.5 rounded-full bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/20">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/20">
                         {userDisplayRole}
                       </span>
                       <span className="text-[10px] text-[var(--text-muted)] truncate">
@@ -546,7 +552,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                         onClick={() => setProfileDropdownOpen(false)}
                         className="flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] rounded-xl transition-colors"
                       >
-                        <Shield size={14} className="text-emerald-600 dark:text-emerald-400" />
+                        <Shield size={14} className="text-[var(--success)]" />
                         <span>Security & Governance</span>
                       </Link>
                     )}
@@ -559,7 +565,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                         setProfileDropdownOpen(false);
                         setShowLogoutModal(true);
                       }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 rounded-xl transition-colors cursor-pointer"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] rounded-xl transition-colors cursor-pointer"
                     >
                       <LogOut size={14} />
                       <span>Sign Out of Session</span>
@@ -581,7 +587,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Mobile Sidebar Overlay */}
         <AnimatePresence>
           {isSidebarOpen && (
@@ -589,7 +595,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/50 backdrop-blur-sm z-40 lg:hidden"
+              className="fixed inset-0 bg-black/50 z-40 lg:hidden"
               onClick={() => setSidebarOpen(false)}
             />
           )}
@@ -601,9 +607,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         >
           <div className="flex-1 overflow-y-auto py-5 px-3 flex flex-col gap-6">
             <div className="px-3 flex items-center justify-between">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
-                Intelligence Platform
-              </span>
+              <span className="sr-only">Navigation</span>
               <button 
                 className="lg:hidden text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 onClick={() => setSidebarOpen(false)}
@@ -611,34 +615,36 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 <X size={16} />
               </button>
             </div>
-            <nav className="space-y-1">
-              {navItems.map((item) => {
-                const isActive = pathname === item.href || pathname.startsWith(item.href + '/');
-                const Icon = item.icon;
-                return (
-                  <Link 
-                    key={item.href} 
-                    href={item.href}
-                    onClick={() => setSidebarOpen(false)}
-                    className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 ${
-                      isActive 
-                        ? 'bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border-l-2 border-[var(--accent-primary)] font-semibold shadow-sm' 
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Icon size={17} className={isActive ? 'text-[var(--accent-primary)]' : 'text-[var(--text-secondary)]'} />
-                    <span>{item.name}</span>
-                  </Link>
-                );
-              })}
-            </nav>
+            {navGroups.map((group) => (
+              <nav key={group.label} aria-label={group.label} className="space-y-0.5">
+                <p className="px-3 pb-1 text-xs font-medium text-[var(--text-muted)]">{group.label}</p>
+                {group.items.map((item) => {
+                  const isActive = pathname === item.href || pathname.startsWith(item.href + '/');
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => setSidebarOpen(false)}
+                      className={`flex items-center gap-2.5 h-9 px-3 rounded-md text-sm transition-colors ${
+                        isActive
+                          ? 'bg-[var(--surface-secondary)] text-[var(--text-primary)] font-medium'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Icon size={16} strokeWidth={1.75} className={isActive ? 'text-[var(--accent-primary)]' : 'text-[var(--text-muted)]'} />
+                      <span>{item.name}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+            ))}
           </div>
 
           <div className="p-3 border-t border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50">
             <div className="px-3 mb-2">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
-                {isAdmin ? 'Governance & Admin' : 'Preferences'}
-              </span>
+              <span className="sr-only">{isAdmin ? 'Administration' : 'Preferences'}</span>
             </div>
             <nav className="space-y-1">
               {bottomNavItems.map((item) => {
@@ -649,13 +655,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                     key={item.href} 
                     href={item.href}
                     onClick={() => setSidebarOpen(false)}
-                    className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 ${
-                      isActive 
-                        ? 'bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border-l-2 border-[var(--accent-primary)] font-semibold' 
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex items-center gap-2.5 h-9 px-3 rounded-md text-sm transition-colors ${
+                      isActive
+                        ? 'bg-[var(--surface-primary)] text-[var(--text-primary)] font-medium'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-primary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <Icon size={17} className={isActive ? 'text-[var(--accent-primary)]' : 'text-[var(--text-secondary)]'} />
+                    <Icon size={16} strokeWidth={1.75} className={isActive ? 'text-[var(--accent-primary)]' : 'text-[var(--text-muted)]'} />
                     <span>{item.name}</span>
                   </Link>
                 );
@@ -666,23 +673,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         
         {/* Main Center Content */}
         <main className="flex-1 overflow-y-auto bg-[var(--background)] relative">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={pathname}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15, ease: "easeOut" }}
-              className="h-full"
-            >
-              {children}
-            </motion.div>
-          </AnimatePresence>
+          {/* No enter/exit animation between pages: content appears in place
+              (no layout shift, and nothing to wait for). */}
+          <div className="h-full">{children}</div>
         </main>
 
         {/* Right Intelligence & Telemetry Drawer */}
         <aside 
-          className={`fixed 2xl:relative right-0 flex flex-col bg-[var(--surface-primary)] border-l border-[var(--border-subtle)] w-80 h-full flex-shrink-0 z-40 transition-transform duration-300 ease-in-out shadow-xl 2xl:shadow-none ${
+          className={`fixed 2xl:relative right-0 flex flex-col bg-[var(--surface-primary)] border-l border-[var(--border-subtle)] w-80 h-full flex-shrink-0 z-40 transition-transform duration-300 ease-in-out 2xl:shadow-none ${
             isRightPanelOpen ? 'translate-x-0' : (pathname === '/agent-console' ? 'translate-x-full' : 'translate-x-full 2xl:translate-x-0')
           }`}
         >
@@ -705,14 +703,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                   <Cpu size={14} className="text-[var(--accent-primary)]" />
                   Inference Runtime &amp; Telemetry
                 </span>
-                <span className={`w-2 h-2 rounded-full ${systemHealth.ollamaOnline ? 'bg-emerald-500 shadow-sm' : 'bg-amber-500'}`}></span>
+                <span className={`w-2 h-2 rounded-full ${systemHealth.ollamaOnline ? 'bg-[var(--success)] ' : 'bg-[var(--warning)]'}`}></span>
               </div>
               <div className="space-y-2">
                 <div className="flex justify-between text-xs">
                   <span className="text-[var(--text-secondary)]">Provider</span>
                   <span className="font-mono text-[var(--text-primary)] font-medium">
                     {systemHealth.ollamaOnline
-                      ? 'Ollama (Air-Gapped)'
+                      ? 'Ollama (local)'
                       : `${systemHealth.activeProvider || 'API Key'} Engine`}
                   </span>
                 </div>
@@ -722,7 +720,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 </div>
                 <div className="flex justify-between text-xs">
                   <span className="text-[var(--text-secondary)]">Boundary</span>
-                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                  <span className="text-[var(--success)] font-medium">
                     {systemHealth.ollamaOnline ? 'Hardware Bound' : 'Server-Protected Key'}
                   </span>
                 </div>
@@ -732,7 +730,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             {/* Current Activity Log */}
             <div>
               <div className="flex items-center justify-between mb-3">
-                <h4 className="text-[11px] font-bold text-[var(--text-secondary)] uppercase tracking-wider flex items-center gap-2 font-mono">
+                <h4 className="text-[11px] font-bold text-[var(--text-secondary)] flex items-center gap-2">
                   <Activity size={13} className="text-[var(--accent-primary)]" />
                   Live Pipeline Feed
                 </h4>
@@ -743,7 +741,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                     const failed = typeof log.action === 'string' && log.action.toLowerCase().startsWith('failed');
                     return (
                       <div className="flex gap-3 p-2.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-xs" key={log.id || idx}>
-                        <div className={`w-6 h-6 rounded flex items-center justify-center shrink-0 ${failed ? 'bg-red-500/10 text-red-600' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'}`}>
+                        <div className={`w-6 h-6 rounded flex items-center justify-center shrink-0 ${failed ? 'bg-[var(--danger-soft)] text-[var(--danger)]' : 'bg-[var(--success-soft)] text-[var(--success)] '}`}>
                           {failed ? <Database size={12} /> : <CheckCircle2 size={12} />}
                         </div>
                         <div className="flex-1 min-w-0">
@@ -768,7 +766,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                   <Shield size={14} className="text-[var(--accent-primary)]" />
                   8-Layer Security
                 </span>
-                <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">ALL PASS</span>
+                <span className="text-[10px] font-mono text-[var(--success)] font-bold">ALL PASS</span>
               </div>
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
                 Token-bucket rate limits, prompt SHA-256 validation, PII redaction, and GenAI OTel spans active.
@@ -787,7 +785,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+              className="fixed inset-0 bg-black/60"
               onClick={() => !isLoggingOut && setShowLogoutModal(false)}
             />
             <motion.div
@@ -795,10 +793,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
               transition={{ duration: 0.15 }}
-              className="relative w-full max-w-md bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl p-6 z-10 space-y-4"
+              className="relative w-full max-w-md bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl p-6 z-10 space-y-4"
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-[var(--danger)] flex items-center justify-center shrink-0">
                   <LogOut size={18} />
                 </div>
                 <div>
@@ -828,7 +826,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                   type="button"
                   disabled={isLoggingOut}
                   onClick={handleLogout}
-                  className="px-4 py-2 text-xs font-bold rounded-xl bg-red-600 hover:bg-red-700 text-white transition-colors flex items-center gap-2 shadow-md cursor-pointer disabled:opacity-60"
+                  className="px-4 py-2 text-xs font-bold rounded-xl bg-[var(--danger)] hover:bg-[var(--danger)] text-white transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   {isLoggingOut ? (
                     <>

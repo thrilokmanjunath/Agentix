@@ -16,7 +16,6 @@ import {
   Check,
   Sun,
   Moon,
-  Sparkles,
   ArrowRight,
   Terminal,
   Link2,
@@ -45,8 +44,8 @@ const SETTINGS_TABS = [
   { id: 'llm', label: 'AI Inference Engine', icon: Cpu },
   { id: 'desktop', label: 'Desktop Ecosystem', icon: Monitor },
   { id: 'database', label: 'Storage & DB', icon: Database, advanced: true },
-  { id: 'theme', label: 'Enterprise Theme', icon: Palette },
-  { id: 'security', label: 'Institutional Security', icon: Shield, advanced: true },
+  { id: 'theme', label: 'Appearance', icon: Palette },
+  { id: 'security', label: 'Security', icon: Shield, advanced: true },
 ];
 
 export default function SettingsPage() {
@@ -367,7 +366,7 @@ export default function SettingsPage() {
       }
       setBackupFeedback({
         ok: true,
-        msg: `Backup created (${filename}) — OS Keychain secrets excluded.`,
+        msg: `Backup created (${filename}). Keychain secrets are not included.`,
       });
     } catch (err: any) {
       setBackupFeedback({ ok: false, msg: err?.message || 'Backup failed.' });
@@ -606,20 +605,11 @@ export default function SettingsPage() {
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-[var(--border-subtle)] pb-6">
         <div>
-          <div className="flex items-center gap-2 mb-2">
-            <Badge variant="teal" size="sm">
-              <Shield size={11} />
-              System Preferences
-            </Badge>
-            <Badge variant="local" size="sm">
-              Air-Gapped Compliance
-            </Badge>
-          </div>
-          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-[var(--text-primary)]">
-            Institutional Configuration
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Settings
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-1">
-            Manage local inference endpoints, data retention policies, and tenant isolation parameters.
+            AI model, appearance, desktop app and security.
           </p>
         </div>
         <Button 
@@ -646,7 +636,7 @@ export default function SettingsPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`flex items-center gap-3 px-4 py-3 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
                     isActive 
-                      ? 'bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/30 font-bold shadow-xs' 
+                      ? 'bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/30 font-bold ' 
                       : 'text-[var(--text-secondary)] hover:bg-[var(--surface-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -695,7 +685,7 @@ export default function SettingsPage() {
                   <CardHeader>
                     <div>
                       <CardTitle className="flex items-center gap-2">
-                        <Sparkles size={16} className="text-[var(--accent-primary)]" />
+                        <Cpu size={16} className="text-[var(--accent-primary)]" />
                         Active Model Selection (Available API Key &amp; Local Engines)
                       </CardTitle>
                       <p className="text-xs text-[var(--text-secondary)] mt-0.5">
@@ -709,12 +699,12 @@ export default function SettingsPage() {
                   <CardContent className="space-y-5">
                     {/* Inference Policy Selector */}
                     <div>
-                      <label className="block text-[11px] font-mono font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-2">
+                      <label className="block text-[11px] font-bold text-[var(--text-secondary)] mb-2">
                         Execution Policy
                       </label>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         {[
-                          { id: 'local', label: 'Local Only (Air-Gapped)', desc: 'Hardware boundary only' },
+                          { id: 'local', label: 'Local only', desc: 'Hardware boundary only' },
                           { id: 'auto', label: 'Hybrid Auto (Local + API Key)', desc: 'Permits configured API keys' },
                           { id: 'cloud', label: 'Cloud API Key Primary', desc: 'Routes via selected API key' },
                         ].map((mode) => (
@@ -740,7 +730,7 @@ export default function SettingsPage() {
                       <div className="md:col-span-4">
                         <label
                           htmlFor="settings-provider-select"
-                          className="block text-[11px] font-mono font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5"
+                          className="block text-[11px] font-bold text-[var(--text-secondary)] mb-1.5"
                         >
                           Provider Source
                         </label>
@@ -763,9 +753,9 @@ export default function SettingsPage() {
                           <option value="ollama">Ollama Local ({ollamaModelNames.length} available)</option>
                           <option value="lm_studio">LM Studio Local ({lmsModelNames.length} loaded)</option>
                           <option value="local_connector">Agentix Local Connector {isConnectorReady ? `(Online • ${connectorModelNames.length} models)` : '(Companion Bridge)'}</option>
-                          <option value="gemini">Google Gemini {isGeminiReady ? '✓ Key Ready' : '(No Key)'}</option>
-                          <option value="openai">OpenAI Platform {isOpenAiReady ? '✓ Key Ready' : '(No Key)'}</option>
-                          <option value="anthropic">Anthropic Claude {isAnthropicReady ? '✓ Key Ready' : '(No Key)'}</option>
+                          <option value="gemini">Google Gemini {isGeminiReady ? '(key saved)' : '(no key)'}</option>
+                          <option value="openai">OpenAI Platform {isOpenAiReady ? '(key saved)' : '(no key)'}</option>
+                          <option value="anthropic">Anthropic Claude {isAnthropicReady ? '(key saved)' : '(no key)'}</option>
                           <option value="openai_compatible">Custom OpenAI-Compatible Endpoint</option>
                         </select>
                       </div>
@@ -773,7 +763,7 @@ export default function SettingsPage() {
                       <div className="md:col-span-4">
                         <label
                           htmlFor="settings-model-select"
-                          className="block text-[11px] font-mono font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5"
+                          className="block text-[11px] font-bold text-[var(--text-secondary)] mb-1.5"
                         >
                           Select Model for Available Key
                         </label>
@@ -842,7 +832,7 @@ export default function SettingsPage() {
                     </div>
 
                     {modelAppliedMsg && (
-                      <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-300">
+                      <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[var(--success-soft)] border border-[var(--success)]/25 text-xs text-[var(--success)]">
                         <span className="font-medium flex items-center gap-1.5">
                           <CheckCircle2 size={14} /> {modelAppliedMsg}
                         </span>
@@ -861,7 +851,7 @@ export default function SettingsPage() {
                       <div className="flex items-center gap-2 mb-1">
                         <Badge variant="teal" size="sm">
                           <Terminal size={11} />
-                          Zero-Config Device Bridge
+                          Device bridge
                         </Badge>
                         <Badge variant={connectorStatus?.connected ? 'success' : 'neutral'} size="sm">
                           {connectorStatus?.connected ? 'Bridge Online' : 'Bridge Offline / Standby'}
@@ -890,10 +880,10 @@ export default function SettingsPage() {
                   <CardContent className="space-y-5">
                     {/* Status Alert */}
                     {connectorStatus?.connected ? (
-                      <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-800 dark:text-emerald-300 space-y-2">
+                      <div className="p-4 rounded-xl bg-[var(--success-soft)] border border-[var(--success)]/20 text-[var(--success)] space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="font-bold text-xs flex items-center gap-1.5">
-                            <CheckCircle2 size={15} className="text-emerald-500" />
+                            <CheckCircle2 size={15} className="text-[var(--success)]" />
                             Connected to your device via Outbound WebSocket Tunnel
                           </span>
                           <span className="text-[11px] font-mono opacity-80">
@@ -903,7 +893,7 @@ export default function SettingsPage() {
                         <p className="text-xs opacity-90 leading-relaxed">
                           Your local models are securely bridged to this browser session. Inference requests will execute on your device hardware with zero data storage in the cloud.
                         </p>
-                        <div className="text-[11px] font-mono bg-emerald-500/10 p-2.5 rounded-lg border border-emerald-500/20">
+                        <div className="text-[11px] font-mono bg-[var(--success-soft)] p-2.5 rounded-lg border border-[var(--success)]/20">
                           Discovered Models: {connectorStatus?.models?.join(', ') || 'Scanning...'}
                         </div>
                       </div>
@@ -928,7 +918,7 @@ export default function SettingsPage() {
                             size="sm"
                             isLoading={isGeneratingToken}
                             onClick={handleGenerateConnectorToken}
-                            leftIcon={<Sparkles size={14} />}
+                            leftIcon={<Cpu size={14} />}
                             className="w-full sm:w-auto"
                           >
                             Generate Secure Pairing Command
@@ -946,7 +936,7 @@ export default function SettingsPage() {
                                   variant="ghost"
                                   size="sm"
                                   onClick={() => copyToClipboard(connectorTokenInfo.launch_command_unix, 'unix')}
-                                  leftIcon={copiedCmd === 'unix' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                                  leftIcon={copiedCmd === 'unix' ? <Check size={13} className="text-[var(--success)]" /> : <Copy size={13} />}
                                 >
                                   {copiedCmd === 'unix' ? 'Copied' : 'Copy'}
                                 </Button>
@@ -964,7 +954,7 @@ export default function SettingsPage() {
                                   variant="ghost"
                                   size="sm"
                                   onClick={() => copyToClipboard(connectorTokenInfo.launch_command_win, 'win')}
-                                  leftIcon={copiedCmd === 'win' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                                  leftIcon={copiedCmd === 'win' ? <Check size={13} className="text-[var(--success)]" /> : <Copy size={13} />}
                                 >
                                   {copiedCmd === 'win' ? 'Copied' : 'Copy'}
                                 </Button>
@@ -983,9 +973,9 @@ export default function SettingsPage() {
                         {directLoopbackStatus && (
                           <div className="mt-1 font-mono text-[11px]">
                             {directLoopbackStatus.online ? (
-                              <span className="text-emerald-600 font-bold">✓ Loopback Gateway detected! Models: {directLoopbackStatus.models?.join(', ') || 'None'}</span>
+                              <span className="text-[var(--success)] font-bold">Local server found. Models: {directLoopbackStatus.models?.join(', ') || 'None'}</span>
                             ) : (
-                              <span className="text-amber-600">Loopback unreachable ({directLoopbackStatus.error})</span>
+                              <span className="text-[var(--warning)]">Loopback unreachable ({directLoopbackStatus.error})</span>
                             )}
                           </div>
                         )}
@@ -1080,7 +1070,7 @@ export default function SettingsPage() {
                             }}
                             className={`p-4 rounded-xl border transition-all cursor-pointer ${
                               isSelected 
-                                ? 'bg-[var(--accent-soft-alpha)] border-[var(--accent-primary)]/50 shadow-xs ring-1 ring-[var(--accent-primary)]/30' 
+                                ? 'bg-[var(--accent-soft-alpha)] border-[var(--accent-primary)]/50 ring-1 ring-[var(--accent-primary)]/30' 
                                 : 'bg-[var(--surface-primary)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/40 hover:bg-[var(--surface-secondary)]/50'
                             }`}
                           >
@@ -1112,11 +1102,11 @@ export default function SettingsPage() {
                         {testResult && (
                           <div className="mt-2 text-xs font-mono">
                             {testResult.status === 'connected' || testResult.status === 'configured' ? (
-                              <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                                ✓ {testResult.provider?.toUpperCase()} {testResult.status} ({testResult.latency_ms}ms) • {testResult.models?.length || 0} models available
+                              <span className="text-[var(--success)] font-bold">
+                                {testResult.provider?.toUpperCase()} {testResult.status} ({testResult.latency_ms}ms) • {testResult.models?.length || 0} models available
                               </span>
                             ) : (
-                              <span className="text-amber-600 dark:text-amber-400">Status: {testResult.status} {testResult.error && `(${testResult.error})`}</span>
+                              <span className="text-[var(--warning)]">Status: {testResult.status} {testResult.error && `(${testResult.error})`}</span>
                             )}
                           </div>
                         )}
@@ -1169,12 +1159,12 @@ export default function SettingsPage() {
                       {inferenceTestResult && (
                         <div className={`p-3.5 rounded-lg border text-xs space-y-1.5 ${
                           inferenceTestResult.status === 'success'
-                            ? 'bg-emerald-500/10 border-emerald-500/25 text-[var(--text-primary)]'
-                            : 'bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-300'
+                            ? 'bg-[var(--success-soft)] border-[var(--success)]/25 text-[var(--text-primary)]'
+                            : 'bg-[var(--danger-soft)] border-[var(--danger)]/25 text-[var(--danger)] '
                         }`}>
                           <div className="flex items-center justify-between font-mono text-[11px]">
                             <span className="font-bold flex items-center gap-1">
-                              {inferenceTestResult.status === 'success' ? <CheckCircle2 size={13} className="text-emerald-500" /> : null}
+                              {inferenceTestResult.status === 'success' ? <CheckCircle2 size={13} className="text-[var(--success)]" /> : null}
                               {inferenceTestResult.status === 'success' ? 'Response Verified' : 'Inference Failed'}
                             </span>
                             {inferenceTestResult.latency_ms !== undefined && (
@@ -1187,7 +1177,7 @@ export default function SettingsPage() {
                             </div>
                           )}
                           {inferenceTestResult.error && (
-                            <div className="font-mono text-xs text-rose-600 dark:text-rose-400">
+                            <div className="font-mono text-xs text-[var(--danger)]">
                               Error: {inferenceTestResult.error}
                             </div>
                           )}
@@ -1199,7 +1189,7 @@ export default function SettingsPage() {
                     <div className="p-4 rounded-xl bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
                       <div className="flex items-center gap-2 mb-2">
                         <HardDrive size={15} className="text-[var(--accent-primary)]" />
-                        <span className="text-xs font-bold text-[var(--text-primary)] uppercase tracking-wide">Hardware Capacity Scan</span>
+                        <span className="text-xs font-bold text-[var(--text-primary)] tracking-wide">Hardware Capacity Scan</span>
                       </div>
                       <div className="grid grid-cols-2 gap-4 text-xs">
                         <div>
@@ -1326,7 +1316,7 @@ export default function SettingsPage() {
                           </div>
                         )}
                         {pullProgress.error && (
-                          <div className="text-rose-600 dark:text-rose-400 font-mono text-[11px]">
+                          <div className="text-[var(--danger)] font-mono text-[11px]">
                             {pullProgress.error}
                           </div>
                         )}
@@ -1345,7 +1335,7 @@ export default function SettingsPage() {
                               <div className="font-mono font-semibold text-[var(--text-primary)] truncate flex items-center gap-2">
                                 <span>{m.name}</span>
                                 {m.supports_vision && (
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-[var(--success-soft)] text-[var(--success)] border border-[var(--success)]/20">
                                     <Eye size={10} /> Vision
                                   </span>
                                 )}
@@ -1374,7 +1364,7 @@ export default function SettingsPage() {
                                   }
                                 }
                               }}
-                              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors"
                               title={`Delete ${m.name}`}
                             >
                               <Trash2 size={14} />
@@ -1430,11 +1420,11 @@ export default function SettingsPage() {
                     ].map((item) => (
                       <div key={item.prov} className="space-y-1.5">
                         <div className="flex items-center justify-between">
-                          <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                          <label className="text-xs font-bold text-[var(--text-secondary)]">
                             {item.label}
                           </label>
                           {item.hasKey && (
-                            <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                            <span className="text-[11px] font-mono text-[var(--success)] font-semibold">
                               Stored in Vault ({item.masked})
                             </span>
                           )}
@@ -1446,7 +1436,7 @@ export default function SettingsPage() {
                             onChange={(e) => handleChange(item.field, e.target.value)}
                             placeholder={
                               item.hasKey
-                                ? `Active (${item.masked}) — paste new key to rotate`
+                                ? `Active (${item.masked}). Paste a new key to replace it.`
                                 : item.placeholder
                             }
                             className="flex-1 bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-4 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
@@ -1569,8 +1559,8 @@ export default function SettingsPage() {
                           <div
                             className={`text-[11px] font-mono ${
                               keyStatusMsg[item.prov].ok
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-rose-600 dark:text-rose-400'
+                                ? 'text-[var(--success)] '
+                                : 'text-[var(--danger)] '
                             }`}
                           >
                             {keyStatusMsg[item.prov].msg}
@@ -1581,11 +1571,11 @@ export default function SettingsPage() {
 
                     <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                        <label className="block text-xs font-bold text-[var(--text-secondary)]">
                           Custom OpenAI-Compatible Endpoint (Optional)
                         </label>
                         {cfg.has_openai_compatible_key && (
-                          <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                          <span className="text-[11px] font-mono text-[var(--success)] font-semibold">
                             Stored in Vault ({cfg.openai_compatible_key_masked})
                           </span>
                         )}
@@ -1700,8 +1690,8 @@ export default function SettingsPage() {
                         <div
                           className={`text-[11px] font-mono ${
                             keyStatusMsg.openai_compatible.ok
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
+                              ? 'text-[var(--success)] '
+                              : 'text-[var(--danger)] '
                           }`}
                         >
                           {keyStatusMsg.openai_compatible.msg}
@@ -1731,7 +1721,7 @@ export default function SettingsPage() {
                       </div>
                       <div className="flex justify-between gap-4">
                         <span className="text-[var(--text-secondary)]">Integrity Check</span>
-                        <span className={`font-mono font-medium ${(integrityReport?.ok ?? systemDiagnostics?.database?.ok) ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'}`}>
+                        <span className={`font-mono font-medium ${(integrityReport?.ok ?? systemDiagnostics?.database?.ok) ? 'text-[var(--success)] ' : 'text-[var(--warning)]'}`}>
                           {integrityReport
                             ? `${integrityReport.ok ? 'PASS' : 'WARN'} (${integrityReport.integrity || 'ok'})`
                             : systemDiagnostics?.database?.ok
@@ -1762,19 +1752,19 @@ export default function SettingsPage() {
                       {integrityReport?.counts && (
                         <div className="pt-2 border-t border-[var(--border-subtle)] grid grid-cols-2 sm:grid-cols-4 gap-2">
                           <div className="p-2 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
-                            <span className="text-[10px] uppercase text-[var(--text-muted)] block">Documents</span>
+                            <span className="text-[10px] text-[var(--text-muted)] block">Documents</span>
                             <span className="font-mono font-bold text-[var(--text-primary)]">{integrityReport.counts.documents}</span>
                           </div>
                           <div className="p-2 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
-                            <span className="text-[10px] uppercase text-[var(--text-muted)] block">Datasets</span>
+                            <span className="text-[10px] text-[var(--text-muted)] block">Datasets</span>
                             <span className="font-mono font-bold text-[var(--text-primary)]">{integrityReport.counts.datasets}</span>
                           </div>
                           <div className="p-2 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
-                            <span className="text-[10px] uppercase text-[var(--text-muted)] block">AutoML Models</span>
+                            <span className="text-[10px] text-[var(--text-muted)] block">AutoML Models</span>
                             <span className="font-mono font-bold text-[var(--text-primary)]">{integrityReport.counts.automl_models}</span>
                           </div>
                           <div className="p-2 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
-                            <span className="text-[10px] uppercase text-[var(--text-muted)] block">Backups</span>
+                            <span className="text-[10px] text-[var(--text-muted)] block">Backups</span>
                             <span className="font-mono font-bold text-[var(--text-primary)]">{integrityReport.counts.backups}</span>
                           </div>
                         </div>
@@ -1834,8 +1824,8 @@ export default function SettingsPage() {
                     </p>
 
                     {(pendingRestoreFile || pendingRestoreFilename) && (
-                      <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
-                        <div className="flex items-start gap-2 text-amber-600 dark:text-amber-300">
+                      <div className="p-3.5 rounded-xl bg-[var(--warning-soft)] border border-[var(--warning)]/30 space-y-2.5">
+                        <div className="flex items-start gap-2 text-[var(--warning)]">
                           <AlertCircle size={15} className="shrink-0 mt-0.5" />
                           <p className="text-xs leading-relaxed">
                             Restore workspace from <strong className="font-mono">{pendingRestoreFile?.name || pendingRestoreFilename}</strong>? Zip-Slip checks and SQLite integrity validation run in staging before replacing live files.
@@ -1871,8 +1861,8 @@ export default function SettingsPage() {
                     {backupFeedback && (
                       <div className={`p-3 rounded-lg border flex items-center gap-2 ${
                         backupFeedback.ok
-                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-300'
-                          : 'bg-rose-500/10 border-rose-500/20 text-rose-500'
+                          ? 'bg-[var(--success-soft)] border-[var(--success)]/20 text-[var(--success)] '
+                          : 'bg-[var(--danger-soft)] border-[var(--danger)]/20 text-[var(--danger)]'
                       }`}>
                         {backupFeedback.ok ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
                         <span>{backupFeedback.msg}</span>
@@ -1881,7 +1871,7 @@ export default function SettingsPage() {
 
                     {backupsList.length > 0 && (
                       <div className="pt-2 space-y-2">
-                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <p className="text-[11px] font-semibold text-[var(--text-muted)]">
                           Local Backup Snapshots ({backupsList.length})
                         </p>
                         <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] overflow-hidden">
@@ -1927,15 +1917,15 @@ export default function SettingsPage() {
               <div className="space-y-6">
                 <Card variant="elevated">
                   <CardHeader>
-                    <CardTitle>Institutional Security Attestation</CardTitle>
+                    <CardTitle>Security checks</CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4 text-xs">
-                    <div className="p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/20 space-y-2 text-emerald-600 dark:text-emerald-300">
+                    <div className="p-4 rounded-xl bg-[var(--success-soft)] border border-[var(--success)]/20 space-y-2 text-[var(--success)]">
                       <p className="font-bold flex items-center gap-1.5">
-                        <CheckCircle2 size={15} /> All 16 OWASP Vulnerabilities Remediated & 8 Layers Certified
+                        What protects your account and data
                       </p>
                       <p className="text-[var(--text-secondary)] text-xs leading-relaxed">
-                        Role mass assignment blocked, IDOR eliminated from workflow jobs, sliding-window rate limiting active, native bcrypt password hashing verified, RFC 6238 TOTP two-factor authentication enforced with AES-256-GCM encrypted secrets at rest.
+                        Passwords are stored as bcrypt hashes. Sign-in is limited per address and per account, and sessions end on logout. Two-factor codes (TOTP) are optional and their secrets are encrypted at rest. Every dataset, document and run is checked against its owner and your role.
                       </p>
                     </div>
                   </CardContent>
@@ -1999,7 +1989,7 @@ export default function SettingsPage() {
                       { label: 'Minimalist Dark Editions', mode: 'dark' as const, Icon: Moon },
                     ].map(({ label, mode, Icon }) => (
                       <div key={mode} className="space-y-3">
-                        <div className="flex items-center gap-2 text-[11px] font-mono font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                        <div className="flex items-center gap-2 text-[11px] font-semibold text-[var(--text-secondary)]">
                           <Icon size={13} className="text-[var(--accent-primary)]" />
                           <span>{label}</span>
                         </div>
@@ -2013,13 +2003,13 @@ export default function SettingsPage() {
                                 onClick={() => handleSelectTheme(option.id)}
                                 className={`group text-left rounded-2xl border p-3.5 transition-all cursor-pointer flex flex-col gap-3 ${
                                   isSelected
-                                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft-alpha)] ring-2 ring-[var(--accent-primary)]/25 shadow-md'
-                                    : 'border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:border-[var(--accent-primary)]/50 hover:shadow-sm'
+                                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft-alpha)] ring-2 ring-[var(--accent-primary)]/25 '
+                                    : 'border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:border-[var(--accent-primary)]/50 '
                                 }`}
                               >
                                 {/* Mini UI Wireframe Preview */}
                                 <div
-                                  className="w-full h-24 rounded-xl border p-2 flex gap-2 overflow-hidden shadow-inner"
+                                  className="w-full h-24 rounded-xl border p-2 flex gap-2 overflow-hidden"
                                   style={{
                                     backgroundColor: option.preview.background,
                                     borderColor: option.preview.border,
@@ -2071,11 +2061,11 @@ export default function SettingsPage() {
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="font-bold text-sm text-[var(--text-primary)]">{option.name}</span>
                                     {isSelected ? (
-                                      <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)]">
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)]">
                                         <Check size={10} /> Active
                                       </span>
                                     ) : (
-                                      <span className="text-[10px] font-mono uppercase text-[var(--text-muted)]">
+                                      <span className="text-[10px] text-[var(--text-muted)]">
                                         {option.category}
                                       </span>
                                     )}

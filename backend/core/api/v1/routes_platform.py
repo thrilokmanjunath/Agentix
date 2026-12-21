@@ -41,7 +41,7 @@ from core.evaluations.evaluator import ai_evaluator
 from core.telemetry import GenAISpanContext
 from core.mcp.registry import mcp_registry, ToolRiskTier
 from core.auth import set_user_context, get_current_user, get_current_admin, is_admin_role, require_permission, PLACEHOLDER_USER_IDS
-from core.auth.rbac import Permission, get_user_permissions
+from core.auth.rbac import Permission, get_user_permissions, has_permission
 from core.paths import get_data_root, get_temp_uploads_dir
 
 logger = logging.getLogger("agentix_v2")
@@ -194,73 +194,38 @@ def eda_endpoint(
 
 
 def _leaderboard_from_stages(db: Session, run_id: Optional[str], dataset_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    training = _stage_result(db, run_id, "TrainingAgent")
-    evaluation = _stage_result(db, run_id, "EvaluationAgent")
+    """Ranked candidates in the one schema shared with reports (core.reports.builder)."""
+    from core.reports.builder import attribution_label, display_dataset_name, metric_label, normalize_leaderboard
 
-    ds_info = data_service.get_dataset(dataset_name) if dataset_name else None
-
-    if training is None and not ds_info:
+    training = _stage_result(db, run_id, "TrainingAgent") or {}
+    ds_info = (data_service.get_dataset(dataset_name) if dataset_name else None) or {}
+    if not training and not ds_info:
         return None
 
-    # Merge info from DB stage or in-memory data_service
-    problem_type = (training or {}).get("problem_type") or (ds_info or {}).get("problem_type")
-    target = (training or {}).get("target") or (ds_info or {}).get("target_column")
-    best_model = (training or {}).get("best_model") or (training or {}).get("model_type") or (ds_info or {}).get("best_model")
-    best_score = (training or {}).get("best_score") or (ds_info or {}).get("best_score")
-    primary_metric = (training or {}).get("primary_metric") or (ds_info or {}).get("primary_metric")
-    stored_leaderboard = (training or {}).get("leaderboard") or (ds_info or {}).get("leaderboard")
-    rec_candidates = (training or {}).get("recommended_candidates") or (ds_info or {}).get("recommended_candidates") or []
-    feature_importances = (training or {}).get("feature_importances") or (ds_info or {}).get("feature_importances") or {}
-
-    if stored_leaderboard and isinstance(stored_leaderboard, list) and len(stored_leaderboard) > 0:
-        leaderboard_rows = []
-        for idx, entry in enumerate(stored_leaderboard):
-            metrics = entry.get("metrics", {})
-            row = {
-                "rank": idx + 1,
-                "model": entry.get("algorithm_name", entry.get("algorithm_id")),
-                "algorithm_id": entry.get("algorithm_id"),
-                "tier": entry.get("tier"),
-                "is_best": entry.get("is_best", False),
-                "is_baseline": entry.get("is_baseline", False),
-                "score": entry.get("primary_metric_value"),
-                "primary_metric": entry.get("primary_metric_name"),
-                "fit_time_sec": entry.get("fit_time_sec"),
-                **metrics,
-                "feature_importances": entry.get("feature_importances") or feature_importances,
-            }
-            leaderboard_rows.append(row)
-
-        return {
-            "problem_type": problem_type,
-            "target": target,
-            "best_model": best_model,
-            "best_score": best_score,
-            "primary_metric": primary_metric,
-            "leaderboard": leaderboard_rows,
-            "recommended_candidates": rec_candidates,
-            "feature_importances": feature_importances,
-        }
-
-    # Fallback for single model legacy runs
-    metrics = evaluation or {}
-    if problem_type == "regression":
-        score = metrics.get("r2")
-    else:
-        score = metrics.get("accuracy")
-
-    leaderboard_row = {
-        "model": (training or {}).get("model_type", (training or {}).get("model_id", "Model")),
-        "score": score,
-        **metrics,
-        "feature_importances": feature_importances,
-    }
-
+    primary_metric = training.get("primary_metric") or ds_info.get("primary_metric")
+    rows = normalize_leaderboard(training.get("leaderboard") or ds_info.get("leaderboard") or [], primary_metric)
+    if not rows:
+        return None
+    best = next((r for r in rows if r["is_best"]), None)
+    best_model = (best or {}).get("model") or training.get("best_model") or ds_info.get("best_model")
+    method, method_label = attribution_label(training.get("attribution_method") or ds_info.get("attribution_method"), best_model)
     return {
-        "problem_type": problem_type,
-        "target": target,
+        "dataset_display_name": display_dataset_name(dataset_name),
+        "problem_type": training.get("problem_type") or ds_info.get("problem_type"),
+        "target": training.get("target") or ds_info.get("target_column"),
         "best_model": best_model,
-        "leaderboard": [leaderboard_row],
+        "best_score": (best or {}).get("score"),
+        "best_cv_mean": (best or {}).get("cv_mean"),
+        "best_cv_std": (best or {}).get("cv_std"),
+        "primary_metric": primary_metric,
+        "primary_metric_label": metric_label(primary_metric),
+        "cv_folds": training.get("cv_folds") or 3,
+        "ranking_basis": "cross-validated score on the training split",
+        "attribution_method": method,
+        "attribution_label": method_label,
+        "leaderboard": rows,
+        "recommended_candidates": training.get("recommended_candidates") or ds_info.get("recommended_candidates") or [],
+        "feature_importances": training.get("feature_importances") or ds_info.get("feature_importances") or {},
     }
 
 
@@ -291,7 +256,7 @@ def list_algorithms_endpoint(task_type: Optional[str] = None):
 
 
 @router.post("/automl/run", response_model=BaseResponse)
-def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(set_user_context)):
+def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(require_permission(Permission.MODEL_TRAIN))):
     """
     Triggers an intelligent multi-candidate AutoML exploration run with CV, SHAP, and saved model artifact.
     """
@@ -324,8 +289,15 @@ def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(set_
         from core.automl.engine import automl_engine
         from core.engines.columnar import ml_max_rows, parquet_shape, sample_parquet
 
+        # Same input as the pipeline's TrainingAgent: the typed, unimputed,
+        # identifier-free copy written by CleaningAgent. dataset_info's
+        # parquet_path points at the one-hot feature-engineered file after a
+        # pipeline run, which made this page train on dummy columns.
+        model_input = dataset_info.get("model_input_path")
         working_pq = dataset_info.get("ml_working_path")
-        if working_pq and os.path.exists(working_pq):
+        if model_input and os.path.exists(model_input):
+            df = pd.read_parquet(model_input)
+        elif working_pq and os.path.exists(working_pq):
             df = pd.read_parquet(working_pq)
         elif parquet_path.endswith(".parquet"):
             num_rows, _ = parquet_shape(parquet_path)
@@ -373,6 +345,7 @@ def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(set_
             "problem_type": summary.task_type.value,
             "target": summary.target_column,
             "features": summary.features,
+            "raw_columns": summary.raw_columns or [],
             "cv_folds": summary.cv_folds,
             "attribution_method": summary.attribution_method,
             "model_artifact_path": summary.model_artifact_path,
@@ -430,7 +403,7 @@ def run_automl_endpoint(req: AutoMLRunRequest, current_user: User = Depends(set_
 
 
 @router.post("/predict", response_model=BaseResponse)
-def predict_endpoint(req: PredictRequest, current_user: User = Depends(set_user_context)):
+def predict_endpoint(req: PredictRequest, current_user: User = Depends(require_permission(Permission.DATASET_READ))):
     """Execute real inference on input rows using saved model artifact, or return trained schema."""
     import joblib
     from core.automl.preprocessing import LeakFreePreprocessor
@@ -442,9 +415,17 @@ def predict_endpoint(req: PredictRequest, current_user: User = Depends(set_user_
     try:
         dataset, run = _latest_dataset_and_run(db, dataset_name) if dataset_name else (None, None)
         ds_info = data_service.get_dataset(dataset_name) or {} if dataset_name else {}
-        artifact_path = (getattr(dataset, "model_artifact_path", None) if dataset else None) or ds_info.get("model_artifact_path")
+        artifact_path = (
+            (getattr(dataset, "model_artifact_path", None) if dataset else None)
+            or ds_info.get("model_artifact_path")
+            or ((_stage_result(db, run.id, "TrainingAgent") or {}).get("model_artifact_path") if run else None)
+        )
 
         input_rows = req.rows if req.rows else ([req.features] if req.features else None)
+        if input_rows and not has_permission(current_user.role or "viewer", Permission.MODEL_EVALUATE):
+            # Reading the model's schema needs DATASET_READ; scoring rows is
+            # model use, which viewers do not have.
+            raise HTTPException(status_code=403, detail="Your role can view results but not run predictions.")
         if input_rows:
             import numpy as np
             if not artifact_path:
@@ -574,126 +555,75 @@ def _resolve_xai_attribution(
     ds_info: Optional[Dict[str, Any]],
     eda: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
-    """Resolve real feature attributions from the winning model, attributed leaderboard surrogate, or EDA correlations."""
-    best_model = (
-        (training or {}).get("best_model")
-        or (training or {}).get("model_type")
-        or (ds_info or {}).get("best_model")
-    )
-    target = (training or {}).get("target") or (ds_info or {}).get("target_column")
-    leaderboard = (training or {}).get("leaderboard") or (ds_info or {}).get("leaderboard") or []
+    """Feature importance of the winning model, labelled by how it was measured.
 
-    # 1. Direct attribution from the winning model (native importances, coefficients, or permutation importance)
-    direct_imp = _clean_normalized_importances(
-        (training or {}).get("feature_importances") or (ds_info or {}).get("feature_importances") or {}
-    )
-    if direct_imp:
-        raw_attr_method = (training or {}).get("attribution_method") or (ds_info or {}).get("attribution_method")
-        if raw_attr_method == "shap_tree":
-            method, method_label = "shap_tree", "TreeSHAP (Mean |SHAP|)"
-        elif raw_attr_method == "shap_linear":
-            method, method_label = "shap_linear", "LinearSHAP (Mean |SHAP|)"
-        else:
-            method, method_label = _classify_attribution_method(best_model)
-        top_drivers = list(direct_imp.keys())[:5]
+    The method now comes from what the AutoML engine actually computed
+    (TreeSHAP, LinearSHAP, built-in importance or permutation importance).
+    Earlier it was guessed from the model's name, so a LinearSHAP result was
+    shown as "Linear Model Coefficients". Encoded features are folded back into
+    their source column (``groups``) so the view reads by column, not by dummy.
+    Without a trained model, the only fallback is correlation with the target,
+    marked as preliminary; ranking columns by variance was removed because
+    variance says nothing about the target.
+    """
+    from core.reports.builder import attribution_label, group_importances, normalize_leaderboard
+
+    training = training or {}
+    ds_info = ds_info or {}
+    best_model = training.get("best_model") or training.get("model_type") or ds_info.get("best_model")
+    target = training.get("target") or ds_info.get("target_column")
+    raw_columns = training.get("raw_columns") or []
+
+    raw_imp = training.get("feature_importances") or ds_info.get("feature_importances") or {}
+    method_key = training.get("attribution_method") or ds_info.get("attribution_method")
+    model_for_label = best_model
+    if not _clean_normalized_importances(raw_imp):
+        # No importances on the winner (older runs): use the best-ranked
+        # candidate that has them, and say which model they come from.
+        for row in normalize_leaderboard(training.get("leaderboard") or ds_info.get("leaderboard") or []):
+            if row["status"] == "success" and _clean_normalized_importances(row.get("feature_importances")):
+                raw_imp = row["feature_importances"]
+                model_for_label = row["model"]
+                method_key = "model_native"
+                break
+
+    imp = _clean_normalized_importances(raw_imp, limit=25)
+    if imp:
+        method, label = attribution_label(method_key, model_for_label)
+        groups = group_importances(imp, raw_columns)
         return {
             "method": method,
-            "method_label": method_label,
-            "model": best_model,
+            "method_label": label,
+            "model": model_for_label,
             "best_model": best_model,
             "target": target,
-            "top_drivers": top_drivers,
-            "dominant_feature": top_drivers[0],
-            "importances": direct_imp,
-        }
-
-    # 2. Surrogate attribution from highest-ranked leaderboard candidate with computed importances
-    attributed_candidates: List[Dict[str, Any]] = []
-    for entry in leaderboard:
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("status", "success") != "success":
-            continue
-        imp = _clean_normalized_importances(entry.get("feature_importances"))
-        if imp:
-            attributed_candidates.append({**entry, "_clean_imp": imp})
-
-    if attributed_candidates:
-        def _sort_key(entry: Dict[str, Any]) -> Tuple[int, float]:
-            metric_name = str(entry.get("primary_metric_name") or "").lower()
-            raw_val = entry.get("primary_metric_value")
-            try:
-                val = float(raw_val) if raw_val is not None else 0.0
-            except (TypeError, ValueError):
-                val = 0.0
-            is_baseline = 1 if entry.get("is_baseline") else 0
-            score_key = val if metric_name in _LOWER_IS_BETTER_METRICS else -val
-            return (is_baseline, score_key)
-
-        attributed_candidates.sort(key=_sort_key)
-        surrogate = attributed_candidates[0]
-        surrogate_name = surrogate.get("algorithm_name") or surrogate.get("algorithm_id") or "Benchmark Surrogate"
-        imp = surrogate["_clean_imp"]
-        top_drivers = list(imp.keys())[:5]
-        return {
-            "method": "surrogate_model_attribution",
-            "method_label": f"Surrogate Model Attribution ({surrogate_name})",
-            "model": surrogate_name,
-            "best_model": best_model,
-            "target": target,
-            "top_drivers": top_drivers,
-            "dominant_feature": top_drivers[0],
             "importances": imp,
+            "groups": groups,
+            "top_drivers": [g["feature"] for g in groups[:5]],
+            "dominant_feature": groups[0]["feature"] if groups else None,
+            "is_preliminary": False,
+            "from_other_model": model_for_label != best_model,
         }
 
-    # 3. Statistical EDA fallback (Pearson correlation with target or multivariate association)
     corr_matrix = (eda or {}).get("correlations") or {}
-    if isinstance(corr_matrix, dict) and corr_matrix:
-        if target and isinstance(corr_matrix.get(target), dict):
-            raw_corr = {k: v for k, v in corr_matrix[target].items() if k != target}
-            imp = _clean_normalized_importances(raw_corr)
-            if imp:
-                top_drivers = list(imp.keys())[:5]
-                return {
-                    "method": "pearson_target_correlation",
-                    "method_label": "Target Correlation Magnitude",
-                    "model": "Statistical EDA",
-                    "best_model": best_model,
-                    "target": target,
-                    "top_drivers": top_drivers,
-                    "dominant_feature": top_drivers[0],
-                    "importances": imp,
-                }
-        avg_corr: Dict[str, float] = {}
-        for col, row in corr_matrix.items():
-            if not isinstance(row, dict):
-                continue
-            vals = []
-            for other, v in row.items():
-                if other == col:
-                    continue
-                try:
-                    fv = abs(float(v))
-                except (TypeError, ValueError):
-                    continue
-                if math.isfinite(fv):
-                    vals.append(fv)
-            if vals:
-                avg_corr[col] = sum(vals) / len(vals)
-        imp = _clean_normalized_importances(avg_corr)
+    if target and isinstance(corr_matrix, dict) and isinstance(corr_matrix.get(target), dict):
+        raw_corr = {k: v for k, v in corr_matrix[target].items() if k != target}
+        imp = _clean_normalized_importances(raw_corr, limit=25)
         if imp:
-            top_drivers = list(imp.keys())[:5]
+            groups = group_importances(imp, None)
             return {
-                "method": "multivariate_variance_association",
-                "method_label": "Multivariate Feature Association",
-                "model": "Statistical EDA",
-                "best_model": best_model,
+                "method": "correlation",
+                "method_label": attribution_label("correlation")[1],
+                "model": None,
+                "best_model": None,
                 "target": target,
-                "top_drivers": top_drivers,
-                "dominant_feature": top_drivers[0],
                 "importances": imp,
+                "groups": groups,
+                "top_drivers": [g["feature"] for g in groups[:5]],
+                "dominant_feature": groups[0]["feature"],
+                "is_preliminary": True,
+                "from_other_model": False,
             }
-
     return None
 
 
@@ -707,67 +637,20 @@ def xai_endpoint(
     db = SessionLocal()
     try:
         dataset, run = _latest_dataset_and_run(db, dataset_name)
+        if dataset is None:
+            raise HTTPException(status_code=404, detail="Dataset not found")
         run_id = run.id if run else None
         training = _stage_result(db, run_id, "TrainingAgent")
         eda = _stage_result(db, run_id, "EDAAgent")
-        if dataset and dataset.owner_id:
+        if dataset.owner_id:
             current_user_id.set(dataset.owner_id)
         ds_info = data_service.get_dataset(dataset_name)
-
+        # No full-file read here any more: the old fallback loaded the whole
+        # Parquet into pandas on every page view, which broke the memory bound
+        # for multi-gigabyte files. Stored stage results are enough.
         data = _resolve_xai_attribution(training=training, ds_info=ds_info, eda=eda)
-
-        # Fallback: compute preliminary statistical attributions directly from dataset files if not yet trained
-        if data is None and dataset:
-            fpath = getattr(dataset, "parquet_path", None) or getattr(dataset, "filepath", None)
-            if fpath and os.path.exists(fpath):
-                try:
-                    import numpy as np
-                    import pandas as pd
-                    df = pd.read_parquet(fpath) if fpath.endswith(".parquet") else pd.read_csv(fpath)
-                    target = getattr(dataset, "target_column", None)
-                    numeric_df = df.select_dtypes(include=[np.number])
-
-                    if target and target in numeric_df.columns:
-                        corrs = numeric_df.corrwith(numeric_df[target]).abs().dropna()
-                        corrs = corrs[corrs.index != target]
-                        if not corrs.empty:
-                            imp = _clean_normalized_importances(corrs.to_dict())
-                            if imp:
-                                top_drivers = list(imp.keys())[:5]
-                                data = {
-                                    "method": "preliminary_correlation",
-                                    "method_label": "Preliminary Feature Correlation (Pre-Training)",
-                                    "model": "Statistical EDA Baseline",
-                                    "best_model": None,
-                                    "target": target,
-                                    "top_drivers": top_drivers,
-                                    "dominant_feature": top_drivers[0],
-                                    "importances": imp,
-                                    "is_preliminary": True,
-                                }
-                    if data is None and not numeric_df.empty:
-                        variances = numeric_df.var().abs().dropna()
-                        if not variances.empty:
-                            imp = _clean_normalized_importances(variances.to_dict())
-                            if imp:
-                                top_drivers = list(imp.keys())[:5]
-                                data = {
-                                    "method": "feature_variance_association",
-                                    "method_label": "Feature Variance Distribution (Pre-Training)",
-                                    "model": "Statistical EDA Baseline",
-                                    "best_model": None,
-                                    "target": target,
-                                    "top_drivers": top_drivers,
-                                    "dominant_feature": top_drivers[0],
-                                    "importances": imp,
-                                    "is_preliminary": True,
-                                }
-                except Exception as ex:
-                    logger.warning(f"Failed to extract statistical feature attributions: {ex}")
-
         if data is None:
-            return BaseResponse(status="success", message="Feature attributions are not available for this dataset yet. Run AutoML to generate model-specific drivers.", data=None)
-
+            return BaseResponse(status="success", message="No feature importance yet. Run the pipeline or AutoML on this dataset first.", data=None)
         return BaseResponse(status="success", message="OK", data=data)
     finally:
         db.close()
@@ -911,20 +794,55 @@ def recommendations_endpoint(
         db.close()
 
 
+def _report_context(db: Session, dataset_name: str) -> Optional[Dict[str, Any]]:
+    from core.reports.builder import build_report_context
+    from core.reports.stages import stage_results_for_run
+
+    dataset, run = _latest_dataset_and_run(db, dataset_name)
+    if dataset is None:
+        return None
+    stages = stage_results_for_run(db, run.id if run else None)
+    if dataset.owner_id:
+        current_user_id.set(dataset.owner_id)
+    ds_info = data_service.get_dataset(dataset_name) or {}
+    if not stages.get("TrainingAgent") and ds_info.get("leaderboard"):
+        # Model trained through the AutoML page rather than the pipeline.
+        stages["TrainingAgent"] = {
+            "leaderboard": ds_info.get("leaderboard"),
+            "best_model": ds_info.get("best_model"),
+            "primary_metric": ds_info.get("primary_metric"),
+            "feature_importances": ds_info.get("feature_importances"),
+            "attribution_method": ds_info.get("attribution_method"),
+            "problem_type": ds_info.get("problem_type"),
+            "target": ds_info.get("target_column"),
+            "raw_columns": ds_info.get("raw_columns"),
+        }
+    if not stages:
+        return None
+    return build_report_context(
+        dataset_name,
+        profiling=stages.get("ProfilingAgent"),
+        parser=stages.get("ParserAgent"),
+        cleaning=stages.get("CleaningAgent"),
+        training=stages.get("TrainingAgent"),
+        evaluation=stages.get("EvaluationAgent"),
+    )
+
+
 @router.get("/reports", response_model=BaseResponse)
 def reports_endpoint(
     dataset_name: str,
     current_user: User = Depends(require_permission(Permission.DATASET_READ)),
 ):
+    """The run's report, rebuilt from stored stage results (older runs included)."""
     current_user_id.set(current_user.id)
     current_user_role.set(current_user.role or "user")
     db = SessionLocal()
     try:
-        _, run = _latest_dataset_and_run(db, dataset_name)
-        result = _stage_result(db, run.id if run else None, "ReportAgent")
-        if result is None:
-            return BaseResponse(status="success", message="No completed report found for this dataset yet.", data=None)
-        return BaseResponse(status="success", message="OK", data=result)
+        ctx = _report_context(db, dataset_name)
+        if ctx is None:
+            return BaseResponse(status="success", message="No completed pipeline run for this dataset yet.", data=None)
+        return BaseResponse(status="success", message="OK", data=ctx)
     finally:
         db.close()
 
@@ -934,12 +852,15 @@ class ReportExportRequest(BaseModel):
     format: str = "pdf"
 
 
+_EXPORT_FORMATS = {"pdf", "md", "markdown", "json", "csv"}
+
+
 @router.post("/reports/export")
 def export_executive_report_endpoint(
     req: ReportExportRequest,
     current_user: User = Depends(require_permission(Permission.REPORT_GENERATE)),
 ):
-    """Export real grounded dataset / AutoML executive brief as PDF, Markdown, JSON, or CSV."""
+    """Download the run's report as PDF, Markdown, JSON or CSV (leaderboard)."""
     current_user_id.set(current_user.id)
     current_user_role.set(current_user.role or "user")
     from fastapi import Response
@@ -947,66 +868,31 @@ def export_executive_report_endpoint(
     from core.paths import get_reports_dir
     from core.reports.exporter import build_dataset_report_artifact
 
+    fmt = (req.format or "pdf").strip().lower()
+    if fmt not in _EXPORT_FORMATS:
+        raise HTTPException(status_code=400, detail="format must be one of pdf, md, json, csv.")
+
     db = SessionLocal()
     try:
-        dataset, run = _latest_dataset_and_run(db, req.dataset_name)
-        if dataset and dataset.owner_id:
-            current_user_id.set(dataset.owner_id)
-        ds_info = data_service.get_dataset(req.dataset_name) or {}
-        if not dataset and not ds_info:
-            raise HTTPException(status_code=404, detail=f"Dataset '{req.dataset_name}' not found.")
+        ctx = _report_context(db, req.dataset_name)
+        if ctx is None:
+            raise HTTPException(status_code=404, detail=f"No completed pipeline run found for '{req.dataset_name}'.")
 
-        run_id = run.id if run else None
-        profiling = _stage_result(db, run_id, "ProfilingAgent") or {}
-        eda = _stage_result(db, run_id, "EDAAgent") or {}
-        training = _stage_result(db, run_id, "TrainingAgent") or {}
-        evaluation = _stage_result(db, run_id, "EvaluationAgent") or {}
-        report_stage = _stage_result(db, run_id, "ReportAgent") or {}
-        xai_res = _resolve_xai_attribution(training=training, ds_info=ds_info, eda=eda) or {}
+        data_bytes, media_type, ext = build_dataset_report_artifact(fmt, ctx)
 
-        profile_meta = {
-            "rows": profiling.get("rows") or (dataset.rows if dataset else 0),
-            "columns": profiling.get("cols") or (dataset.columns if dataset else 0),
-        }
-        train_meta = {
-            **ds_info,
-            **(training if isinstance(training, dict) else {}),
-        }
-        eval_meta = evaluation if isinstance(evaluation, dict) else {}
-        xai_meta = {
-            "attribution_method": xai_res.get("method_label") or xai_res.get("method") or "model_native",
-            "feature_importances": xai_res.get("importances") or ds_info.get("feature_importances") or {},
-        }
-        narrative = (
-            report_stage.get("report")
-            or report_stage.get("executive_summary")
-            or report_stage.get("summary")
-            or f"Institutional evaluation completed for {req.dataset_name}."
-        )
-
-        data_bytes, media_type, ext = build_dataset_report_artifact(
-            fmt=req.format,
-            dataset_name=req.dataset_name,
-            profile=profile_meta,
-            training=train_meta,
-            evaluation=eval_meta,
-            explainability=xai_meta,
-            narrative=str(narrative),
-        )
-
-        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", req.dataset_name)[:48]
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", ctx["display_name"])[:48] or "dataset"
         user_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", current_user.id)[:16]
-        out_path = get_reports_dir() / f"exec_{user_stem}_{safe_stem}.{ext}"
+        out_path = get_reports_dir() / f"report_{user_stem}_{safe_stem}.{ext}"
         out_path.write_bytes(data_bytes)
         try:
             db.add(
                 DocumentReport(
                     owner_id=current_user.id,
                     report_type="automl_executive",
-                    title=f"Executive Report: {req.dataset_name}",
+                    title=f"Report: {ctx['display_name']}",
                     format=ext,
                     storage_path=str(out_path),
-                    summary_json=json.dumps({"best_model": train_meta.get("best_model"), "best_score": train_meta.get("best_score")}),
+                    summary_json=json.dumps({"best_model": ctx.get("best_model"), "best_score": (ctx.get("best") or {}).get("score")}),
                 )
             )
             db.commit()
@@ -1016,7 +902,7 @@ def export_executive_report_endpoint(
         return Response(
             content=data_bytes,
             media_type=media_type,
-            headers={"Content-Disposition": f'attachment; filename="{safe_stem}_executive_report.{ext}"'},
+            headers={"Content-Disposition": f'attachment; filename="{safe_stem}_report.{ext}"'},
         )
     finally:
         db.close()
@@ -1988,7 +1874,7 @@ def list_mcp_tools():
 @router.post("/mcp/execute", response_model=BaseResponse)
 def execute_mcp_tool(
     req: MCPExecuteRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission(Permission.MODEL_EVALUATE)),
 ):
     """Executes a governed MCP tool with schema validation and server-verified role authorization."""
     perms = get_user_permissions(getattr(current_user, "role", "viewer") or "viewer")
@@ -2026,7 +1912,7 @@ class EvalRunRequest(BaseModel):
 
 
 @router.post("/ai/evaluations/run", response_model=BaseResponse)
-def run_ai_evaluation(req: EvalRunRequest, current_user: User = Depends(get_current_user)):
+def run_ai_evaluation(req: EvalRunRequest, current_user: User = Depends(require_permission(Permission.MODEL_EVALUATE))):
     """Runs automated factual grounding, answer relevancy, and context recall evaluation."""
     report = ai_evaluator.evaluate(question=req.question, answer=req.answer, context=req.context)
     return BaseResponse(status="success", message="OK", data=report.evaluation_metadata)
@@ -2155,7 +2041,7 @@ async def start_ollama_daemon_endpoint(current_user: User = Depends(get_current_
 
 
 @router.post("/ai/models/discover", response_model=BaseResponse)
-def ai_discover_models_endpoint(req: AIModelDiscoveryRequest, current_user: User = Depends(get_current_user)):
+def ai_discover_models_endpoint(req: AIModelDiscoveryRequest, current_user: User = Depends(get_current_admin)):
     """Discover available models for a specific provider using a supplied or already-configured API key."""
     prov = req.provider.lower()
     _validate_provider_url_or_400(prov, req.base_url)
@@ -2342,7 +2228,7 @@ def ollama_delete_model_endpoint(
 
 
 @router.post("/ai/test-connection", response_model=BaseResponse)
-def ai_test_connection_endpoint(req: ConnectionTestRequest, current_user: User = Depends(get_current_user)):
+def ai_test_connection_endpoint(req: ConnectionTestRequest, current_user: User = Depends(get_current_admin)):
     """Test connectivity and model discovery for a local or cloud inference provider."""
     _validate_provider_url_or_400(req.provider, req.base_url)
     from core.services.llm_service import test_provider_connection
@@ -2846,7 +2732,8 @@ def recent_activity_endpoint(current_user: User = Depends(set_user_context)):
         data = []
         for run in runs:
             dataset = db.query(Dataset).filter_by(id=run.dataset_id).first() if run.dataset_id else None
-            name = dataset.name if dataset else "dataset"
+            from core.reports.builder import display_dataset_name
+            name = display_dataset_name(dataset.name) if dataset else "dataset"
             if run.status == "completed":
                 action = f"Finished processing '{name}'"
             elif run.status == "failed":

@@ -160,7 +160,7 @@ export function GoogleSignInButton({
       type="button"
       onClick={handleClick}
       disabled={disabled || isLoading}
-      className="w-full py-2.5 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/80 hover:bg-[var(--surface-secondary)] hover:border-[var(--accent-primary)]/40 text-[var(--text-primary)] text-xs font-semibold flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed group"
+      className="w-full py-2.5 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/80 hover:bg-[var(--surface-secondary)] hover:border-[var(--accent-primary)]/40 text-[var(--text-primary)] text-xs font-semibold flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed group"
     >
       {isLoading ? (
         <>

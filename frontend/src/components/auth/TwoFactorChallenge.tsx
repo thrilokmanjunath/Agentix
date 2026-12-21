@@ -103,7 +103,7 @@ export function TwoFactorChallenge({
   return (
     <div className="flex flex-col gap-5 w-full">
       <div className="flex flex-col items-center text-center gap-2">
-        <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 flex items-center justify-center text-[var(--accent-primary)] shadow-sm">
+        <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 flex items-center justify-center text-[var(--accent-primary)]">
           {isBackupMode ? <KeyRound size={22} /> : <ShieldCheck size={22} />}
         </div>
         <h3 className="text-xl font-bold tracking-tight text-[var(--text-primary)]">
@@ -117,7 +117,7 @@ export function TwoFactorChallenge({
       </div>
 
       {errorMessage && (
-        <div className="bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+        <div className="bg-[var(--danger-soft)] border border-[var(--danger)]/30 text-[var(--danger)] px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
           <AlertCircle size={15} className="shrink-0" />
           <span>{errorMessage}</span>
         </div>
@@ -152,7 +152,7 @@ export function TwoFactorChallenge({
             type="button"
             onClick={() => executeVerification(digits.join(""), false)}
             disabled={isLoading || digits.some((d) => d === "")}
-            className="w-full py-3 px-4 teal-button-primary rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            className="w-full py-3 px-4 teal-button-primary rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {isLoading ? (
               <>
@@ -181,7 +181,7 @@ export function TwoFactorChallenge({
               placeholder="XXXX-XXXX"
               disabled={isLoading}
               maxLength={10}
-              className="w-full px-3.5 py-2.5 bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl text-center text-sm font-mono tracking-widest text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] focus:ring-1 focus:ring-[var(--accent-primary)]/30 transition-all uppercase"
+              className="w-full px-3.5 py-2.5 bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl text-center text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] focus:ring-1 focus:ring-[var(--accent-primary)]/30 transition-all"
               autoFocus
             />
           </div>
@@ -189,7 +189,7 @@ export function TwoFactorChallenge({
           <button
             type="submit"
             disabled={isLoading || !backupCode.trim()}
-            className="w-full py-3 px-4 teal-button-primary rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            className="w-full py-3 px-4 teal-button-primary rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {isLoading ? (
               <>

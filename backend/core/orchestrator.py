@@ -132,10 +132,13 @@ class PipelineOrchestrator:
             
             stage.execution_time = result.get("execution_time_sec", 0.0)
             
-            # Since memory usage requires dataset context, we let the agent track it if needed,
-            # or just record 0.0 if not provided in result metadata.
-            # However, the user asked to track Memory. The result might have it, but here we just stub it to 0.0
-            stage.memory_usage_mb = 0.0 
+            # Resident memory of the back-end process right after the stage, in
+            # MiB. It was hard-coded to 0.0, so every stage showed "0 MB".
+            try:
+                import psutil
+                stage.memory_usage_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+            except Exception:
+                stage.memory_usage_mb = None
             
             if result["status"] == "success":
                 stage.status = "completed"
@@ -231,6 +234,11 @@ class PipelineOrchestrator:
                     # CleaningAgent (found by the 5 GB benchmark tier).
                     engine = self._engine_for_working_set(current_input, engine)
                 
+            # Total = sum of stage times; it was never written, so runs showed 0 s.
+            try:
+                run.execution_time = round(sum(float(s.execution_time or 0.0) for s in self.db.query(PipelineStage).filter_by(run_id=run_id).all()), 3)
+            except Exception:
+                pass
             run.status = "completed"
             self.db.commit()
             return {"status": "success", "run_id": run_id}

@@ -2,14 +2,13 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  MessageSquare,
   AlertTriangle,
   CheckCircle2,
   Download,
-  FileSearch,
   FileText,
   Loader2,
   Search,
-  Sparkles,
   Table as TableIcon,
   Trash2,
   Upload,
@@ -17,7 +16,6 @@ import {
 } from 'lucide-react';
 import { backendFetch } from '@/lib/backendClient';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 
 const STAGE_ORDER = [
@@ -229,13 +227,7 @@ export default function DocumentsIntelligencePage() {
     <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-6 pb-16">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
         <div>
-          <div className="flex items-center gap-2 mb-2">
-            <Badge variant="teal">
-              <FileSearch className="w-3 h-3 mr-1" />
-              PADDLEOCR DOCUMENT ENGINE
-            </Badge>
-          </div>
-          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-[var(--text-primary)]">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
             Document Intelligence &amp; OCR Pipeline
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-1">
@@ -301,7 +293,7 @@ export default function DocumentsIntelligencePage() {
       </div>
 
       {(uploadError || loadError) && (
-        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-600 dark:text-red-400 flex items-center justify-between gap-2">
+        <div className="p-3 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-xs text-[var(--danger)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <AlertTriangle size={14} className="shrink-0" />
             <span>{uploadError || loadError}</span>
@@ -364,7 +356,7 @@ export default function DocumentsIntelligencePage() {
                                   handleCancelJob(d.id);
                                 }}
                                 title="Cancel job"
-                                className="p-1 rounded hover:bg-amber-500/20 text-amber-600"
+                                className="p-1 rounded hover:bg-[var(--warning-soft)] text-[var(--warning)]"
                               >
                                 <XCircle size={13} />
                               </button>
@@ -376,7 +368,7 @@ export default function DocumentsIntelligencePage() {
                                 handleDeleteDoc(d.id);
                               }}
                               title="Delete document"
-                              className="p-1 rounded hover:bg-red-500/15 text-[var(--text-secondary)] hover:text-red-500"
+                              className="p-1 rounded hover:bg-[var(--danger-soft)] text-[var(--text-secondary)] hover:text-[var(--danger)]"
                             >
                               <Trash2 size={13} />
                             </button>
@@ -387,9 +379,9 @@ export default function DocumentsIntelligencePage() {
                           <span
                             className={
                               d.status === 'completed'
-                                ? 'text-emerald-600 dark:text-emerald-400'
+                                ? 'text-[var(--success)] '
                                 : d.status === 'failed'
-                                ? 'text-red-500'
+                                ? 'text-[var(--danger)]'
                                 : 'text-[var(--accent-primary)]'
                             }
                           >
@@ -457,7 +449,7 @@ export default function DocumentsIntelligencePage() {
                           key={st.key}
                           className={`p-2 rounded-lg border text-[11px] font-mono flex items-center gap-1.5 ${
                             done
-                              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                              ? 'bg-[var(--success-soft)] border-[var(--success)]/25 text-[var(--success)] '
                               : active
                               ? 'bg-[var(--accent-soft-alpha)] border-[var(--accent-primary)] text-[var(--text-primary)]'
                               : 'bg-[var(--surface-secondary)]/50 border-[var(--border-subtle)] text-[var(--text-secondary)]'
@@ -475,13 +467,13 @@ export default function DocumentsIntelligencePage() {
                   </div>
 
                   {detail.error_message && (
-                    <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-600 dark:text-red-400">
+                    <div className="p-3 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-xs text-[var(--danger)]">
                       {detail.error_message}
                     </div>
                   )}
 
                   {warnings.length > 0 && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+                    <div className="p-3 rounded-xl bg-[var(--warning-soft)] border border-[var(--warning)]/20 text-xs text-[var(--warning)] space-y-1">
                       <div className="font-semibold flex items-center gap-1.5">
                         <AlertTriangle size={13} /> Quality Warnings
                       </div>
@@ -627,7 +619,7 @@ export default function DocumentsIntelligencePage() {
                   <Card variant="elevated">
                     <CardHeader>
                       <CardTitle className="text-xs flex items-center gap-2">
-                        <Sparkles size={14} /> Ask Grounded Question with Citations
+                        <MessageSquare size={14} /> Ask a question about this document
                       </CardTitle>
                     </CardHeader>
                     <CardContent className="space-y-3">

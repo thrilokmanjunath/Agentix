@@ -763,7 +763,7 @@ def system_diagnostics(current_user: User = Depends(get_current_admin), db: Sess
         "backend": {
             "pid": os.getpid(),
             "uptime_seconds": round(time.time() - START_TIME, 1),
-            "version": "1.2.0",
+            "version": "1.3.0",
             "desktop_mode": os.getenv("AGENTIX_DESKTOP_MODE", "").lower() == "true",
             "data_dir": str(get_data_root()),
             "logs_dir": str(get_logs_dir()),

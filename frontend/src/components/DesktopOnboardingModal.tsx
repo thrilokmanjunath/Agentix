@@ -29,7 +29,7 @@ export function DesktopOnboardingModal({ onComplete }: DesktopOnboardingModalPro
   const [password, setPassword] = useState('');
   const [inferenceMode, setInferenceMode] = useState<'local' | 'auto'>('local');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState('http://127.0.0.1:11434');
-  const [selectedTheme, setSelectedTheme] = useState<ThemeId>('alabaster');
+  const [selectedTheme, setSelectedTheme] = useState<ThemeId>('light');
   const [ollamaOnline, setOllamaOnline] = useState<boolean | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,11 +102,11 @@ export function DesktopOnboardingModal({ onComplete }: DesktopOnboardingModalPro
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden my-8">
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden my-8">
         <div className="px-6 py-5 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--surface-secondary)]/50">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-zinc-950 text-white border border-zinc-800 flex items-center justify-center shadow-sm">
+            <div className="w-10 h-10 rounded-xl bg-zinc-950 text-white border border-zinc-800 flex items-center justify-center">
               <AgentixLogo size={22} variant="white" />
             </div>
             <div>
@@ -119,21 +119,21 @@ export function DesktopOnboardingModal({ onComplete }: DesktopOnboardingModalPro
             </div>
           </div>
           <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1 rounded-full bg-[var(--surface-primary)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-            <ShieldCheck size={12} className="text-emerald-500" />
+            <ShieldCheck size={12} className="text-[var(--success)]" />
             SQLite + OS Keychain
           </span>
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-5">
           {error && (
-            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs">
+            <div className="p-3 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-[var(--danger)] text-xs">
               {error}
             </div>
           )}
 
           {/* Operator Identity */}
           <div className="space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
               <UserCheck size={14} />
               <span>Workspace Operator Profile</span>
             </div>
@@ -183,13 +183,13 @@ export function DesktopOnboardingModal({ onComplete }: DesktopOnboardingModalPro
           {/* Inference Mode */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
                 <Cpu size={14} />
                 <span>Intelligence Engine</span>
               </div>
               {ollamaOnline !== null && (
-                <span className={`text-[11px] font-mono flex items-center gap-1.5 ${ollamaOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-secondary)]'}`}>
-                  <span className={`w-1.5 h-1.5 rounded-full ${ollamaOnline ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
+                <span className={`text-[11px] font-mono flex items-center gap-1.5 ${ollamaOnline ? 'text-[var(--success)] ' : 'text-[var(--text-secondary)]'}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${ollamaOnline ? 'bg-[var(--success)]' : 'bg-zinc-400'}`} />
                   {ollamaOnline ? 'Ollama Detected Locally' : 'Ollama Offline (can configure later)'}
                 </span>
               )}
@@ -254,12 +254,12 @@ export function DesktopOnboardingModal({ onComplete }: DesktopOnboardingModalPro
 
           {/* Theme */}
           <div className="space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
               <Palette size={14} />
               <span>Workspace Surface</span>
             </div>
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-              {THEME_OPTIONS.slice(0, 6).map((t) => (
+              {THEME_OPTIONS.map((t) => (
                 <button
                   key={t.id}
                   type="button"

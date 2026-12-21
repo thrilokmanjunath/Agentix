@@ -75,7 +75,7 @@ export default function DatabaseManagerPage() {
       </div>
 
       {error && (
-        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-600 dark:text-red-400 flex items-center gap-2">
+        <div className="p-3 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-xs text-[var(--danger)] flex items-center gap-2">
           <AlertTriangle size={14} />
           <span>{error}</span>
         </div>
@@ -84,15 +84,15 @@ export default function DatabaseManagerPage() {
       {diagnostics && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
           <div className="p-4 rounded-xl bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
-            <div className="text-[var(--text-secondary)] uppercase font-mono text-[10px] mb-1">Database Mode</div>
+            <div className="text-[var(--text-secondary)] text-[10px] mb-1">Database Mode</div>
             <div className="font-bold text-sm text-[var(--text-primary)]">{diagnostics.database?.pool_mode}</div>
             <div className="font-mono text-[11px] text-[var(--text-secondary)] mt-1 truncate">
               {diagnostics.database?.file_path}
             </div>
           </div>
           <div className="p-4 rounded-xl bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
-            <div className="text-[var(--text-secondary)] uppercase font-mono text-[10px] mb-1">PRAGMA integrity_check</div>
-            <div className="font-bold text-sm text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+            <div className="text-[var(--text-secondary)] text-[10px] mb-1">PRAGMA integrity_check</div>
+            <div className="font-bold text-sm text-[var(--success)] flex items-center gap-1.5">
               <ShieldCheck size={16} />
               <span>{diagnostics.database?.integrity || 'ok'}</span>
             </div>
@@ -101,7 +101,7 @@ export default function DatabaseManagerPage() {
             </div>
           </div>
           <div className="p-4 rounded-xl bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
-            <div className="text-[var(--text-secondary)] uppercase font-mono text-[10px] mb-1">Total Workspace Storage</div>
+            <div className="text-[var(--text-secondary)] text-[10px] mb-1">Total Workspace Storage</div>
             <div className="font-bold text-sm text-[var(--text-primary)]">
               {((diagnostics.queues?.storage_used_bytes || 0) / (1024 * 1024)).toFixed(2)} MB
             </div>
@@ -115,7 +115,7 @@ export default function DatabaseManagerPage() {
       <motion.div
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        className="bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden shadow-sm"
+        className="bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden"
       >
         <div className="px-5 py-3 border-b border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
@@ -138,7 +138,7 @@ export default function DatabaseManagerPage() {
                 <div className="flex items-center gap-6">
                   <span className="font-mono text-[var(--text-secondary)]">{t.rows} rows</span>
                   <span className="font-mono text-[11px] text-[var(--text-secondary)]">{t.engine}</span>
-                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                  <span className="inline-flex items-center gap-1 text-[var(--success)] font-medium">
                     <CheckCircle2 size={13} /> {t.status}
                   </span>
                 </div>

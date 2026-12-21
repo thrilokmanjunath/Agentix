@@ -24,7 +24,7 @@ export function ThemeProvider({ children, ...props }: ThemeProviderProps) {
     <NextThemesProvider
       attribute="data-theme"
       themes={ALL_THEME_IDS}
-      defaultTheme="alabaster"
+      defaultTheme="light"
       enableSystem={true}
       disableTransitionOnChange
       {...props}

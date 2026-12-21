@@ -15,7 +15,7 @@ export default function MonitoringPage() {
   const [diskPercent, setDiskPercent] = useState<number | null>(null);
   const [diskFree, setDiskFree] = useState<number | null>(null);
   const [diskTotal, setDiskTotal] = useState<number | null>(null);
-  const [osName, setOsName] = useState<string>('—');
+  const [osName, setOsName] = useState<string>('n/a');
   const [cores, setCores] = useState<number | null>(null);
   const [ollamaOnline, setOllamaOnline] = useState<boolean | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -54,34 +54,34 @@ export default function MonitoringPage() {
   const metrics = [
     {
       label: 'CPU Usage',
-      value: cpuPercent !== null ? `${cpuPercent}%` : '—',
-      detail: `${cores ?? '—'} Physical Cores (${osName})`,
+      value: cpuPercent !== null ? `${cpuPercent}%` : 'n/a',
+      detail: `${cores ?? 'n/a'} Physical Cores (${osName})`,
       accent: 'text-[var(--accent-primary)]',
       bar: 'bg-[var(--accent-primary)]',
       width: `${Math.min(100, Math.max(0, cpuPercent ?? 0))}%`,
     },
     {
       label: 'Unified Memory (RAM)',
-      value: ramPercent !== null ? `${ramPercent}%` : '—',
-      detail: `${ramAvailable !== null ? ramAvailable.toFixed(1) : '—'} GB Available / ${ramTotal ?? '—'} GB Total`,
-      accent: 'text-amber-600 dark:text-amber-400',
-      bar: 'bg-amber-500',
+      value: ramPercent !== null ? `${ramPercent}%` : 'n/a',
+      detail: `${ramAvailable !== null ? ramAvailable.toFixed(1) : 'n/a'} GB Available / ${ramTotal ?? 'n/a'} GB Total`,
+      accent: 'text-[var(--warning)] ',
+      bar: 'bg-[var(--warning)]',
       width: `${Math.min(100, Math.max(0, ramPercent ?? 0))}%`,
     },
     {
       label: 'Persistent Storage',
-      value: diskPercent !== null ? `${diskPercent}%` : '—',
-      detail: `${diskFree !== null ? diskFree.toFixed(1) : '—'} GB Free / ${diskTotal !== null ? diskTotal.toFixed(1) : '—'} GB Total`,
-      accent: 'text-emerald-600 dark:text-emerald-400',
-      bar: 'bg-emerald-500',
+      value: diskPercent !== null ? `${diskPercent}%` : 'n/a',
+      detail: `${diskFree !== null ? diskFree.toFixed(1) : 'n/a'} GB Free / ${diskTotal !== null ? diskTotal.toFixed(1) : 'n/a'} GB Total`,
+      accent: 'text-[var(--success)] ',
+      bar: 'bg-[var(--success)]',
       width: `${Math.min(100, Math.max(0, diskPercent ?? 0))}%`,
     },
     {
       label: 'Inference Engine Load',
       value: ollamaOnline === null ? 'Checking...' : ollamaOnline ? 'Ollama Online' : 'Offline / Cloud',
       detail: 'Local Ollama Daemon & Configured Providers',
-      accent: 'text-sky-600 dark:text-sky-400',
-      bar: 'bg-sky-500',
+      accent: 'text-[var(--info)] ',
+      bar: 'bg-[var(--info)]',
       width: ollamaOnline ? '100%' : '15%',
     },
   ];
@@ -96,8 +96,8 @@ export default function MonitoringPage() {
             </h1>
             <Badge variant="success" size="md">
               <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                <span className="absolute inline-flex h-full w-full rounded-full bg-[var(--success)] opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-[var(--success)]" />
               </span>
               Real-Time Telemetry
             </Badge>
@@ -158,7 +158,7 @@ export default function MonitoringPage() {
                   <span className="font-mono text-xs font-bold text-[var(--accent-primary)]">
                     {agent.id}
                   </span>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--success)]">
                     <CheckCircle2 className="w-3 h-3" />
                     {agent.status}
                   </span>
@@ -224,7 +224,7 @@ export default function MonitoringPage() {
               </div>
               <div className="border border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 p-2.5 rounded-lg flex flex-col gap-0.5">
                 <span className="text-[10px] text-[var(--text-muted)]">Inference Port</span>
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">11434 (Ollama)</span>
+                <span className="font-bold text-[var(--success)]">11434 (Ollama)</span>
               </div>
             </div>
           </div>

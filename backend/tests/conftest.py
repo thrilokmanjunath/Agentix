@@ -46,9 +46,13 @@ def mock_get_current_user():
 
 @pytest.fixture(autouse=True)
 def reset_rate_limiters():
+    from core.api.v1.routes_auth import _login_throttle
+
     SecurityMiddleware.reset_all_limiters()
+    _login_throttle.reset_all()
     yield
     SecurityMiddleware.reset_all_limiters()
+    _login_throttle.reset_all()
 
 
 @pytest.fixture(autouse=True)

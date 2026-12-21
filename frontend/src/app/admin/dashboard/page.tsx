@@ -278,8 +278,8 @@ export default function AdminDashboardPage() {
         ? `${registrySummary.registered_total}/${registrySummary.expected_total} Reconciled`
         : `${managedUsers.filter((u) => u.entitlement_tier === 'pro').length} Pro`,
       icon: Users,
-      accent: 'text-sky-600 dark:text-sky-400',
-      bg: 'bg-sky-500/10',
+      accent: 'text-[var(--info)] ',
+      bg: 'bg-[var(--info-soft)]',
       subtitle: 'Accounts & Pro entitlements in SQLite/Neon',
     },
     {
@@ -296,8 +296,8 @@ export default function AdminDashboardPage() {
       value: `${totalDatasets} Datasets`,
       change: `${totalRuns} Executions`,
       icon: Zap,
-      accent: 'text-amber-600 dark:text-amber-400',
-      bg: 'bg-amber-500/10',
+      accent: 'text-[var(--warning)] ',
+      bg: 'bg-[var(--warning-soft)]',
       subtitle: `${completedStages} Pipeline stages verified`,
     },
     {
@@ -305,9 +305,9 @@ export default function AdminDashboardPage() {
       value: cpuPercent !== null ? `${cpuPercent}% CPU` : '— CPU',
       change: ramPercent !== null ? `${ramPercent}% RAM` : '— RAM',
       icon: Cpu,
-      accent: 'text-emerald-600 dark:text-emerald-400',
-      bg: 'bg-emerald-500/10',
-      subtitle: `${hostOs} • ${cpuCores ?? '—'} Cores • ${ramTotalGb ?? '—'}GB RAM`,
+      accent: 'text-[var(--success)] ',
+      bg: 'bg-[var(--success-soft)]',
+      subtitle: `${hostOs} • ${cpuCores ?? 'n/a'} Cores • ${ramTotalGb ?? 'n/a'}GB RAM`,
     },
   ];
 
@@ -320,8 +320,8 @@ export default function AdminDashboardPage() {
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)]">
               Admin Overview
             </h1>
-            <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-medium bg-[var(--success-soft)] text-[var(--success)] border border-[var(--success)]/30">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
               Live Telemetry
             </span>
           </div>
@@ -507,7 +507,7 @@ export default function AdminDashboardPage() {
                 [
                   ...auditLogs.slice(0, 4).map((l) => ({
                     id: l.id,
-                    action: `${l.action}${l.detail ? ` — ${l.detail}` : ''}`,
+                    action: `${l.action}${l.detail ? `: ${l.detail}` : ''}`,
                     createdAt: l.created_at || new Date().toISOString(),
                   })),
                   ...recentActivities.slice(0, 4),
@@ -518,7 +518,7 @@ export default function AdminDashboardPage() {
                       key={item.id}
                       className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border-subtle)] flex items-start gap-3 transition-colors hover:border-[var(--accent-primary)]/40"
                     >
-                      <div className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0">
+                      <div className="p-1.5 rounded-lg bg-[var(--success-soft)] text-[var(--success)] mt-0.5 shrink-0">
                         <CheckCircle2 className="w-4 h-4" />
                       </div>
                       <div className="flex-1 min-w-0">
@@ -531,7 +531,7 @@ export default function AdminDashboardPage() {
                             {formatRelativeTime(item.createdAt)}
                           </span>
                           <span>•</span>
-                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                          <span className="text-[var(--success)] font-semibold">
                             Recorded
                           </span>
                         </div>
@@ -563,7 +563,7 @@ export default function AdminDashboardPage() {
             <Server className="w-5 h-5" />
           </div>
           <div>
-            <h4 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
+            <h4 className="text-xs font-semibold text-[var(--text-secondary)]">
               Local Neural Inference
             </h4>
             <p className="text-sm font-bold text-[var(--text-primary)]">
@@ -578,11 +578,11 @@ export default function AdminDashboardPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
+          <div className="p-2.5 rounded-xl bg-[var(--warning-soft)] text-[var(--warning)]">
             <HardDrive className="w-5 h-5" />
           </div>
           <div>
-            <h4 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
+            <h4 className="text-xs font-semibold text-[var(--text-secondary)]">
               Persistence & Columnar Lake
             </h4>
             <p className="text-sm font-bold text-[var(--text-primary)]">
@@ -595,15 +595,15 @@ export default function AdminDashboardPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400">
+          <div className="p-2.5 rounded-xl bg-[var(--info-soft)] text-[var(--info)]">
             <ShieldCheck className="w-5 h-5" />
           </div>
           <div>
-            <h4 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
+            <h4 className="text-xs font-semibold text-[var(--text-secondary)]">
               AI Safety & Governance
             </h4>
             <p className="text-sm font-bold text-[var(--text-primary)]">
-              Layer 6 Guardrails Active
+              Guardrails on
             </p>
             <p className="text-xs text-[var(--text-muted)] mt-0.5 font-mono">
               PII Redaction • Sub-5ms SHA-256 Cache
@@ -622,7 +622,7 @@ export default function AdminDashboardPage() {
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
           <div>
             <h2 className="text-lg font-semibold text-[var(--text-primary)] flex items-center gap-2">
-              <Crown className="w-5 h-5 text-amber-500" />
+              <Crown className="w-5 h-5 text-[var(--warning)]" />
               Account &amp; Pro Entitlement Management
             </h2>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
@@ -656,7 +656,7 @@ export default function AdminDashboardPage() {
         </div>
 
         {adminActionError && (
-          <div className="px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-700 dark:text-red-300">
+          <div className="px-3 py-2 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/30 text-xs text-[var(--danger)]">
             {adminActionError}
           </div>
         )}
@@ -673,13 +673,13 @@ export default function AdminDashboardPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-[var(--text-primary)]">{u.full_name || u.email}</span>
                     <span className="font-mono text-[11px] text-[var(--text-muted)]">{u.email}</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono uppercase bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--surface-secondary)] border border-[var(--border-subtle)]">
                       role:{u.role}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono uppercase border ${
+                      className={`px-2 py-0.5 rounded-full text-[10px] border ${
                         u.entitlement_tier === 'pro'
-                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                          ? 'bg-[var(--warning-soft)] text-[var(--warning)] border-[var(--warning)]/30'
                           : 'bg-[var(--surface-secondary)] text-[var(--text-muted)] border-[var(--border-subtle)]'
                       }`}
                     >
@@ -707,8 +707,8 @@ export default function AdminDashboardPage() {
                       onClick={() => handleToggleUserStatus(u)}
                       className={`px-2.5 py-1 rounded-lg border font-medium cursor-pointer flex items-center gap-1 ${
                         u.is_active
-                          ? 'border-red-500/30 text-red-700 dark:text-red-300 hover:bg-red-500/10'
-                          : 'border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+                          ? 'border-[var(--danger)]/30 text-[var(--danger)] hover:bg-[var(--danger-soft)]'
+                          : 'border-[var(--success)]/30 text-[var(--success)] hover:bg-[var(--success-soft)]'
                       }`}
                     >
                       <Ban className="w-3 h-3" />

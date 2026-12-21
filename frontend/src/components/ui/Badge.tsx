@@ -7,33 +7,26 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   className?: string;
 }
 
-export function Badge({
-  variant = 'neutral',
-  size = 'md',
-  children,
-  className = '',
-  ...props
-}: BadgeProps) {
-  const sizeStyles = size === 'sm' ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-xs';
+// Colour carries meaning only: accent for "selected/best", state colours for
+// status. Everything else is neutral.
+const VARIANTS: Record<string, string> = {
+  accent: 'bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border-[var(--accent-primary)]/25',
+  success: 'bg-[var(--success-soft)] text-[var(--success)] border-[var(--success)]/25',
+  warning: 'bg-[var(--warning-soft)] text-[var(--warning)] border-[var(--warning)]/25',
+  danger: 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]/25',
+  info: 'bg-[var(--info-soft)] text-[var(--info)] border-[var(--info)]/25',
+  neutral: 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
+  outline: 'bg-transparent text-[var(--text-secondary)] border-[var(--border-strong)]',
+};
 
-  let variantStyles = 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
-  if (variant === 'teal' || variant === 'gold') {
-    variantStyles = 'bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border-[var(--accent-primary)]/30 font-medium';
-  } else if (variant === 'local' || variant === 'success' || variant === 'emerald') {
-    variantStyles = 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 font-medium';
-  } else if (variant === 'cloud') {
-    variantStyles = 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25';
-  } else if (variant === 'warning') {
-    variantStyles = 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25';
-  } else if (variant === 'danger') {
-    variantStyles = 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/25';
-  } else if (variant === 'outline') {
-    variantStyles = 'bg-transparent text-[var(--text-secondary)] border-[var(--border-subtle)]';
-  }
+const ALIAS: Record<string, string> = { teal: 'accent', gold: 'accent', local: 'success', emerald: 'success', cloud: 'info' };
 
+export function Badge({ variant = 'neutral', size = 'md', children, className = '', ...props }: BadgeProps) {
+  const key = ALIAS[variant] || variant;
+  const sizeStyles = size === 'sm' ? 'h-5 px-1.5 text-[11px]' : 'h-6 px-2 text-xs';
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full font-medium border tracking-wide uppercase font-mono ${sizeStyles} ${variantStyles} ${className}`}
+      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-sm border font-medium ${sizeStyles} ${VARIANTS[key] || VARIANTS.neutral} ${className}`}
       {...props}
     >
       {children}

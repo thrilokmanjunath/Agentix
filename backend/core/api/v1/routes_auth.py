@@ -1,3 +1,4 @@
+from core.auth.rbac import get_user_permissions
 import re
 import os
 import time
@@ -359,16 +360,77 @@ def register(user: UserCreate, request: Request, db: Session = Depends(get_db)):
         },
     }
 
+
+class _LoginThrottle:
+    """Per-account limit on failed password attempts.
+
+    The middleware's 30-per-minute limit is per IP, which does nothing against
+    a slow guess of one account from many addresses. After 5 failures within
+    15 minutes the account must wait, doubling from 30 s up to 15 minutes.
+    A success clears it. In memory: a restart resets it, which is acceptable
+    for a single-node desktop/back end and keeps no extra state on disk.
+    """
+
+    WINDOW_S = 15 * 60
+    FREE_ATTEMPTS = 5
+    MAX_WAIT_S = 15 * 60
+
+    def __init__(self) -> None:
+        import threading
+
+        self._fails: dict = {}
+        self._lock = threading.Lock()
+
+    def _recent(self, key: str, now: float) -> list:
+        times = [t for t in self._fails.get(key, []) if now - t < self.WINDOW_S]
+        self._fails[key] = times
+        return times
+
+    def retry_after(self, key: str) -> int:
+        now = time.time()
+        with self._lock:
+            times = self._recent(key, now)
+            extra = len(times) - self.FREE_ATTEMPTS
+            if extra < 0:
+                return 0
+            wait = min(self.MAX_WAIT_S, 30 * (2 ** extra))
+            remaining = int(times[-1] + wait - now)
+            return max(0, remaining)
+
+    def record_failure(self, key: str) -> None:
+        with self._lock:
+            self._recent(key, time.time()).append(time.time())
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._fails.pop(key, None)
+
+    def reset_all(self) -> None:
+        with self._lock:
+            self._fails.clear()
+
+
+_login_throttle = _LoginThrottle()
+
 @router.post("/login", response_model=Token)
 def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     clean_email = form_data.username.strip().lower()
+    wait = _login_throttle.retry_after(clean_email)
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed sign-in attempts for this account. Try again in {wait} seconds.",
+            headers={"Retry-After": str(wait)},
+        )
     user = db.query(User).filter(User.email == clean_email).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
+        _login_throttle.record_failure(clean_email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    _login_throttle.clear(clean_email)
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Inactive user account")
     
@@ -582,6 +644,9 @@ def read_users_me(current_user: User = Depends(get_current_user)):
         "entitlement": get_user_entitlement_summary(current_user),
         "two_factor_enabled": current_user.two_factor_enabled,
         "onboarding_completed": bool(current_user.onboarding_completed),
+        # The interface reads this to show only the actions the role can take;
+        # the server still checks every request (core.auth.rbac).
+        "permissions": get_user_permissions(current_user.role or "viewer"),
     }
 
 # ---------------------------------------------------------------------------

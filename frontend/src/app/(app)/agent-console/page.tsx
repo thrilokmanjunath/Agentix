@@ -21,7 +21,6 @@ import {
   ThumbsUp,
   ThumbsDown,
   RotateCw,
-  Sparkles,
   PanelLeftClose,
   PanelLeft,
   Share2,
@@ -121,7 +120,7 @@ function AuthenticatedAttachmentImage({
     <img
       src={src}
       alt={att.filename}
-      className="max-h-44 max-w-[260px] rounded-xl object-cover border border-white/15 shadow-xs"
+      className="max-h-44 max-w-[260px] rounded-xl object-cover border border-white/15"
     />
   );
 }
@@ -173,7 +172,7 @@ const MarkdownMessage = React.memo(
       components={{
         h1: ({ ...props }) => <h1 className="text-xl font-bold text-[var(--text-primary)] pb-1.5 border-b border-[var(--border-subtle)]" {...props} />,
         h2: ({ ...props }) => <h2 className="text-lg font-bold text-[var(--text-primary)] mt-4 mb-2" {...props} />,
-        h3: ({ ...props }) => <h3 className="text-sm font-bold text-[var(--accent-primary)] uppercase tracking-wider mt-3 mb-1" {...props} />,
+        h3: ({ ...props }) => <h3 className="text-sm font-bold text-[var(--accent-primary)] mt-3 mb-1" {...props} />,
         p: ({ ...props }) => <p className="text-sm leading-relaxed text-[var(--text-primary)] mb-2.5" {...props} />,
         ul: ({ ...props }) => <ul className="list-disc pl-5 space-y-1 text-sm text-[var(--text-primary)]" {...props} />,
         ol: ({ ...props }) => <ol className="list-decimal pl-5 space-y-1 text-sm text-[var(--text-primary)]" {...props} />,
@@ -198,7 +197,7 @@ const MarkdownMessage = React.memo(
                     onClick={() => onCopy(msgId + '-code', String(children))}
                     className="hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
                   >
-                    {codeCopied ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+                    {codeCopied ? <Check size={11} className="text-[var(--success)]" /> : <Copy size={11} />}
                     <span>Copy</span>
                   </button>
                 </div>
@@ -457,7 +456,7 @@ export default function AgentConsolePage() {
               latencyMs: m.latency_ms,
               tokens: m.tokens,
               cached: m.cached,
-              guardrailStatus: m.guardrail_status || 'Layer 6 Certified',
+              guardrailStatus: m.guardrail_status || 'Checked',
               attachments: Array.isArray(m.attachments) ? m.attachments : [],
               citations: Array.isArray(m.citations) ? m.citations : [],
               feedback: m.feedback || null,
@@ -535,7 +534,7 @@ export default function AgentConsolePage() {
                 : "Agentix conversational workspace ready. Ingest a dataset in **Data Dock** or ask any institutional data science and architecture question.",
               model: activeModel,
               timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              guardrailStatus: 'Layer 6 Certified'
+              guardrailStatus: 'Checked'
             }
           ]
         };
@@ -797,7 +796,7 @@ export default function AgentConsolePage() {
       content: '',
       model: activeModel,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      guardrailStatus: 'Layer 6 Certified',
+      guardrailStatus: 'Checked',
     };
     setThreads(prev =>
       prev.map(t => (t.id === targetConvId ? { ...t, messages: [...t.messages, placeholderAgentMsg] } : t))
@@ -1048,7 +1047,7 @@ export default function AgentConsolePage() {
             <div className="p-4 border-b border-[var(--border-subtle)] space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-zinc-950 text-white border border-zinc-800 flex items-center justify-center shadow-sm">
+                  <div className="w-7 h-7 rounded-lg bg-zinc-950 text-white border border-zinc-800 flex items-center justify-center">
                     <AgentixLogo size={16} variant="white" />
                   </div>
                   <span className="font-bold text-sm tracking-tight text-[var(--text-primary)]">Agentix</span>
@@ -1065,7 +1064,7 @@ export default function AgentConsolePage() {
 
               <button
                 onClick={handleCreateNewChat}
-                className="w-full py-2.5 px-3.5 teal-button-primary rounded-xl font-semibold text-xs flex items-center justify-between shadow-sm cursor-pointer"
+                className="w-full py-2.5 px-3.5 teal-button-primary rounded-xl font-semibold text-xs flex items-center justify-between cursor-pointer"
               >
                 <div className="flex items-center gap-2">
                   <Plus size={15} />
@@ -1105,7 +1104,7 @@ export default function AgentConsolePage() {
 
                   return (
                     <div key={group} className="space-y-1">
-                      <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
+                      <div className="px-2.5 py-1 text-[10px] text-[var(--text-secondary)] font-semibold">
                         {group}
                       </div>
                       {groupThreads.map((thread) => {
@@ -1115,7 +1114,7 @@ export default function AgentConsolePage() {
                             key={thread.id}
                             className={`relative group/item flex items-center justify-between rounded-xl px-2.5 py-2 text-xs transition-all ${
                               isActive
-                                ? 'bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 text-[var(--accent-primary)] font-semibold shadow-xs'
+                                ? 'bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 text-[var(--accent-primary)] font-semibold '
                                 : 'text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] border border-transparent'
                             }`}
                           >
@@ -1150,7 +1149,7 @@ export default function AgentConsolePage() {
                                 </button>
 
                                 {threadMenuOpenId === thread.id && (
-                                  <div className="absolute right-0 top-7 w-32 rounded-xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] shadow-xl py-1 z-50 text-left">
+                                  <div className="absolute right-0 top-7 w-32 rounded-xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] py-1 z-50 text-left">
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -1171,7 +1170,7 @@ export default function AgentConsolePage() {
                                         setThreadMenuOpenId(null);
                                         setThreadToDelete(thread);
                                       }}
-                                      className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-red-500/10 text-red-600 dark:text-red-400 cursor-pointer"
+                                      className="w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-[var(--danger-soft)] text-[var(--danger)] cursor-pointer"
                                     >
                                       <Trash2 size={12} />
                                       <span>Delete</span>
@@ -1193,11 +1192,11 @@ export default function AgentConsolePage() {
             <div className="p-3.5 border-t border-[var(--border-subtle)] bg-[var(--surface-secondary)]/50 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[var(--text-secondary)] flex items-center gap-1.5">
-                  <Lock size={12} className="text-emerald-600 dark:text-emerald-400" />
+                  <Lock size={12} className="text-[var(--success)]" />
                   Inference Boundary
                 </span>
-                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold uppercase">
-                  {activeProvider === 'ollama' || activeProvider === 'lm_studio' ? 'Air-Gapped' : `${activeProvider} Key`}
+                <span className="text-[10px] text-[var(--success)] font-semibold">
+                  {activeProvider === 'ollama' || activeProvider === 'lm_studio' ? 'Local' : `${activeProvider} key`}
                 </span>
               </div>
               <div className="flex items-center justify-between text-xs pt-1 border-t border-[var(--border-subtle)]/50">
@@ -1215,7 +1214,7 @@ export default function AgentConsolePage() {
       <div className="flex-1 flex flex-col h-full min-w-0 relative">
         
         {/* Top Header Bar */}
-        <header className="shrink-0 h-14 px-4 sm:px-6 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] flex items-center justify-between z-20 shadow-xs">
+        <header className="shrink-0 h-14 px-4 sm:px-6 border-b border-[var(--border-subtle)] bg-[var(--surface-primary)] flex items-center justify-between z-20">
           <div className="flex items-center gap-3">
             {!isSidebarOpen && (
               <button
@@ -1230,12 +1229,8 @@ export default function AgentConsolePage() {
             
             <div className="flex items-center gap-2">
               <h1 className="font-bold text-sm text-[var(--text-primary)] tracking-tight truncate max-w-[220px] sm:max-w-md">
-                {currentThread?.title || 'Conversational Workspace'}
+                {currentThread?.title || 'New conversation'}
               </h1>
-              <Badge variant="teal" size="sm" className="hidden sm:inline-flex">
-                <Sparkles size={10} />
-                Layer 6 Active
-              </Badge>
             </div>
           </div>
 
@@ -1250,7 +1245,7 @@ export default function AgentConsolePage() {
                   setModelSelectorOpen(next);
                   if (next) fetchAvailableModels(false);
                 }}
-                className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] hover:border-[var(--accent-primary)] text-xs font-mono text-[var(--accent-primary)] flex items-center gap-2 transition-colors cursor-pointer shadow-xs"
+                className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] hover:border-[var(--accent-primary)] text-xs font-mono text-[var(--accent-primary)] flex items-center gap-2 transition-colors cursor-pointer"
                 aria-label="Select AI Model"
                 aria-expanded={isModelSelectorOpen}
               >
@@ -1265,9 +1260,9 @@ export default function AgentConsolePage() {
               </button>
 
               {isModelSelectorOpen && (
-                <div className="absolute right-0 mt-1.5 w-80 rounded-2xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] shadow-2xl py-2 z-50">
+                <div className="absolute right-0 mt-1.5 w-80 rounded-2xl bg-[var(--surface-primary)] border border-[var(--border-subtle)] py-2 z-50">
                   <div className="px-3.5 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
-                    <span className="text-[10px] font-mono uppercase text-[var(--text-secondary)] font-semibold">
+                    <span className="text-[10px] text-[var(--text-secondary)] font-semibold">
                       Available Models
                     </span>
                     <button
@@ -1315,7 +1310,7 @@ export default function AgentConsolePage() {
                         .filter((g) => g.items.length > 0)
                         .map((group) => (
                           <div key={group.title} className="mb-1.5 last:mb-0">
-                            <div className="px-3.5 py-1 text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                            <div className="px-3.5 py-1 text-[10px] text-[var(--text-muted)]">
                               {group.title}
                             </div>
                             {group.items.map((item) => {
@@ -1335,9 +1330,9 @@ export default function AgentConsolePage() {
                                   <div className="flex items-center gap-2 min-w-0">
                                     <span
                                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                        isOnline ? 'bg-emerald-500' : 'bg-amber-500'
+                                        isOnline ? 'bg-[var(--success)]' : 'bg-[var(--warning)]'
                                       }`}
-                                      title={isOnline ? 'Online / Ready' : 'Installed locally — click to start & use'}
+                                      title={isOnline ? 'Online / Ready' : 'Installed locally. Click to start.'}
                                     />
                                     <div className="min-w-0">
                                       <p className="truncate">{item.name}</p>
@@ -1374,7 +1369,7 @@ export default function AgentConsolePage() {
                 navigator.clipboard.writeText(transcript);
                 alert('Conversation transcript copied to clipboard.');
               }}
-              className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition-colors cursor-pointer shadow-xs hidden sm:flex"
+              className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition-colors cursor-pointer hidden sm:flex"
               title="Share / Export transcript"
               aria-label="Share transcript"
             >
@@ -1389,11 +1384,11 @@ export default function AgentConsolePage() {
           {/* Empty State when thread has only default or zero messages */}
           {messages.length === 1 && messages[0].id.startsWith('init-') && (
             <div className="py-8 flex flex-col items-center text-center max-w-2xl mx-auto space-y-6">
-              <div className="w-12 h-12 rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] flex items-center justify-center shadow-md">
+              <div className="w-12 h-12 rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] flex items-center justify-center">
                 <AgentixLogo size={26} variant="monochrome" />
               </div>
               <div className="space-y-2">
-                <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-[var(--text-primary)]">
+                <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
                   Where shall we direct the analysis today?
                 </h2>
                 <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
@@ -1407,7 +1402,7 @@ export default function AgentConsolePage() {
                   <button
                     key={idx}
                     onClick={() => handleSend(card.prompt)}
-                    className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:border-[var(--accent-primary)] hover:bg-[var(--surface-secondary)]/50 transition-all text-left group shadow-xs cursor-pointer"
+                    className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] hover:border-[var(--accent-primary)] hover:bg-[var(--surface-secondary)]/50 transition-all text-left group cursor-pointer"
                   >
                     <div className="flex items-center gap-2.5 mb-1.5">
                       <div className="p-1.5 rounded-lg bg-[var(--accent-soft-alpha)]">
@@ -1442,7 +1437,7 @@ export default function AgentConsolePage() {
                     ))}
                   </div>
                 )}
-                <div className="bg-[var(--accent-primary)] text-[var(--accent-foreground)] px-5 py-3.5 rounded-2xl rounded-tr-xs max-w-[85%] text-sm shadow-sm leading-relaxed font-normal whitespace-pre-wrap">
+                <div className="bg-[var(--accent-primary)] text-[var(--accent-foreground)] px-5 py-3.5 rounded-2xl rounded-tr-xs max-w-[85%] text-sm leading-relaxed font-normal whitespace-pre-wrap">
                   {msg.content}
                 </div>
                 {msg.timestamp && (
@@ -1459,15 +1454,15 @@ export default function AgentConsolePage() {
                 className="flex gap-3.5 w-full items-start group"
               >
                 {/* Agent Icon Badge */}
-                <div className="w-8 h-8 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] flex items-center justify-center flex-shrink-0 mt-1 shadow-xs text-[var(--text-primary)]">
+                <div className="w-8 h-8 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] flex items-center justify-center flex-shrink-0 mt-1 text-[var(--text-primary)]">
                   <AgentixLogo size={18} variant="monochrome" />
                 </div>
 
                 <div className="flex-1 min-w-0 max-w-[92%] space-y-2">
                   <div className={`p-6 rounded-2xl rounded-tl-xs border text-sm leading-relaxed ${
                     msg.isError
-                      ? 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
-                      : 'bg-[var(--surface-primary)] border-[var(--border-subtle)] text-[var(--text-primary)] shadow-sm'
+                      ? 'bg-[var(--danger-soft)] border-[var(--danger)]/30 text-[var(--danger)] '
+                      : 'bg-[var(--surface-primary)] border-[var(--border-subtle)] text-[var(--text-primary)] '
                   }`}>
                     {/* Render high-fidelity markdown with GitHub-flavored table & code blocks */}
                     <div className="prose prose-sm max-w-none dark:prose-invert text-[var(--text-primary)] space-y-3">
@@ -1493,7 +1488,7 @@ export default function AgentConsolePage() {
                         </span>
                       )}
                       {msg.guardrailStatus && (
-                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
+                        <span className="text-[var(--success)] font-semibold flex items-center gap-1">
                           <CheckCircle2 size={11} /> {msg.guardrailStatus}
                         </span>
                       )}
@@ -1507,7 +1502,7 @@ export default function AgentConsolePage() {
                         title="Copy response"
                         aria-label="Copy response"
                       >
-                        {copiedId === msg.id ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                        {copiedId === msg.id ? <Check size={13} className="text-[var(--success)]" /> : <Copy size={13} />}
                       </button>
 
                       <button
@@ -1521,7 +1516,7 @@ export default function AgentConsolePage() {
 
                       <button
                         onClick={() => handleFeedback(msg.id, 'up')}
-                        className={`p-1 rounded-md hover:bg-[var(--surface-secondary)] transition-colors cursor-pointer ${feedbackGiven[msg.id] === 'up' ? 'text-emerald-500' : 'text-[var(--text-secondary)]'}`}
+                        className={`p-1 rounded-md hover:bg-[var(--surface-secondary)] transition-colors cursor-pointer ${feedbackGiven[msg.id] === 'up' ? 'text-[var(--success)]' : 'text-[var(--text-secondary)]'}`}
                         title="Helpful"
                         aria-label="Helpful"
                       >
@@ -1530,7 +1525,7 @@ export default function AgentConsolePage() {
 
                       <button
                         onClick={() => handleFeedback(msg.id, 'down')}
-                        className={`p-1 rounded-md hover:bg-[var(--surface-secondary)] transition-colors cursor-pointer ${feedbackGiven[msg.id] === 'down' ? 'text-red-500' : 'text-[var(--text-secondary)]'}`}
+                        className={`p-1 rounded-md hover:bg-[var(--surface-secondary)] transition-colors cursor-pointer ${feedbackGiven[msg.id] === 'down' ? 'text-[var(--danger)]' : 'text-[var(--text-secondary)]'}`}
                         title="Unhelpful"
                         aria-label="Unhelpful"
                       >
@@ -1539,7 +1534,7 @@ export default function AgentConsolePage() {
                     </div>
                   </div>
                   {msg.visionNote && (
-                    <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                    <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-[var(--warning-soft)] border border-[var(--warning)]/20 text-[var(--warning)] flex items-center gap-1.5">
                       <Eye size={12} />
                       <span>{msg.visionNote}</span>
                     </div>
@@ -1569,10 +1564,10 @@ export default function AgentConsolePage() {
               <div className="w-8 h-8 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] flex items-center justify-center flex-shrink-0 mt-1">
                 <Loader2 className="text-[var(--accent-primary)] animate-spin" size={16} />
               </div>
-              <div className="bg-[var(--surface-primary)] border border-[var(--border-subtle)] px-4 py-3 rounded-2xl rounded-tl-xs flex gap-1.5 items-center shadow-xs">
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-bounce"></span>
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-bounce" style={{ animationDelay: '0.15s' }}></span>
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-bounce" style={{ animationDelay: '0.3s' }}></span>
+              <div className="bg-[var(--surface-primary)] border border-[var(--border-subtle)] px-4 py-3 rounded-2xl rounded-tl-xs flex gap-1.5 items-center">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]"></span>
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" style={{ animationDelay: '0.15s' }}></span>
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)]" style={{ animationDelay: '0.3s' }}></span>
                 <span className="text-xs text-[var(--text-secondary)] font-mono ml-2">
                   Running {activeModel} ({activeProvider})...
                 </span>
@@ -1584,7 +1579,7 @@ export default function AgentConsolePage() {
         </div>
 
         {/* 3. Anchored Floating Composer */}
-        <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-[var(--background)] via-[var(--background)]/95 to-transparent pt-8 pb-5 px-4 sm:px-6 z-20 backdrop-blur-md">
+        <div className="absolute bottom-0 left-0 right-0 from-[var(--background)] via-[var(--background)]/95 to-transparent pt-8 pb-5 px-4 sm:px-6 z-20">
           <div className="max-w-4xl mx-auto flex flex-col gap-2.5">
             
             {/* Attachment preview strip: multi-image thumbnails + non-image files */}
@@ -1593,7 +1588,7 @@ export default function AgentConsolePage() {
                 {attachedImages.map((img) => (
                   <div
                     key={img.localId}
-                    className="relative group flex items-center gap-2 p-1.5 pr-2.5 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] shadow-xs"
+                    className="relative group flex items-center gap-2 p-1.5 pr-2.5 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)]"
                   >
                     <img
                       src={img.previewUrl}
@@ -1618,7 +1613,7 @@ export default function AgentConsolePage() {
                         URL.revokeObjectURL(img.previewUrl);
                         setAttachedImages((prev) => prev.filter((x) => x.localId !== img.localId));
                       }}
-                      className="p-0.5 rounded-full text-[var(--text-secondary)] hover:text-red-500 cursor-pointer"
+                      className="p-0.5 rounded-full text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer"
                       aria-label={`Remove ${img.filename}`}
                     >
                       <X size={12} />
@@ -1626,11 +1621,11 @@ export default function AgentConsolePage() {
                   </div>
                 ))}
                 {attachedFile && (
-                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] w-fit shadow-xs">
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] w-fit">
                     <Paperclip size={13} className="text-[var(--accent-primary)]" />
                     <span className="font-mono">{attachedFile.name}</span>
                     <span className="text-[10px] text-[var(--text-secondary)] font-mono">({Math.round(attachedFile.size / 1024)} KB)</span>
-                    <button onClick={() => setAttachedFile(null)} className="ml-1 text-[var(--text-secondary)] hover:text-red-500 cursor-pointer">
+                    <button onClick={() => setAttachedFile(null)} className="ml-1 text-[var(--text-secondary)] hover:text-[var(--danger)] cursor-pointer">
                       <X size={13} />
                     </button>
                   </div>
@@ -1652,7 +1647,7 @@ export default function AgentConsolePage() {
                   handleAttachFiles(e.dataTransfer.files);
                 }
               }}
-              className={`relative bg-[var(--surface-primary)] rounded-2xl border shadow-xl focus-within:border-[var(--accent-primary)] focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/20 transition-all flex flex-col overflow-hidden ${
+              className={`relative bg-[var(--surface-primary)] rounded-2xl border focus-within:border-[var(--accent-primary)] focus-within:ring-2 focus-within:ring-[var(--accent-primary)]/20 transition-all flex flex-col overflow-hidden ${
                 isDraggingOver ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/30' : 'border-[var(--border-subtle)]'
               }`}
             >
@@ -1734,7 +1729,7 @@ export default function AgentConsolePage() {
                     <span
                       className={`px-2 py-0.5 rounded-md text-[10px] font-mono flex items-center gap-1 border ${
                         activeModelMeta.supportsVision
-                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                          ? 'bg-[var(--success-soft)] text-[var(--success)] border-[var(--success)]/20'
                           : 'bg-[var(--surface-primary)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
                       }`}
                     >
@@ -1748,11 +1743,11 @@ export default function AgentConsolePage() {
                     onClick={() => setDeepThinking(!deepThinking)}
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-mono flex items-center gap-1.5 transition-all cursor-pointer ${
                       deepThinking
-                        ? 'bg-[var(--accent-primary)] text-[var(--accent-foreground)] shadow-xs font-semibold'
+                        ? 'bg-[var(--accent-primary)] text-[var(--accent-foreground)] font-semibold'
                         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-secondary)]'
                     }`}
                   >
-                    <Sparkles size={12} />
+                    <MessageSquare size={12} />
                     <span>Deep Reasoning</span>
                   </button>
                 </div>
@@ -1768,7 +1763,7 @@ export default function AgentConsolePage() {
                     <button
                       type="button"
                       onClick={handleStopStreaming}
-                      className="px-2.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm cursor-pointer"
+                      className="px-2.5 py-2 rounded-xl bg-[var(--danger)] hover:bg-[var(--danger)] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                       aria-label="Stop generation"
                     >
                       <Square size={12} fill="currentColor" />
@@ -1780,7 +1775,7 @@ export default function AgentConsolePage() {
                       onClick={() => handleSend()}
                       className={`p-2 rounded-xl flex items-center justify-center transition-all ${
                         inputValue.trim() || attachedImages.length > 0
-                          ? 'teal-button-primary shadow-sm cursor-pointer'
+                          ? 'teal-button-primary cursor-pointer'
                           : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)] opacity-40 cursor-not-allowed'
                       }`}
                       aria-label="Send message"
@@ -1797,7 +1792,7 @@ export default function AgentConsolePage() {
               <span className="truncate">
                 Active Model: <strong className="text-[var(--text-primary)]">{activeModel}</strong> &bull;{' '}
                 {activeProvider === 'ollama' || activeProvider === 'lm_studio'
-                  ? 'Local Hardware Execution (Zero Egress)'
+                  ? 'Runs on this computer'
                   : `API Key Routing (${activeProvider.toUpperCase()})`}
               </span>
               <span className="hidden sm:inline">
@@ -1818,7 +1813,7 @@ export default function AgentConsolePage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+              className="fixed inset-0 bg-black/60"
               onClick={() => !isDeleting && setThreadToDelete(null)}
             />
             <motion.div
@@ -1826,10 +1821,10 @@ export default function AgentConsolePage() {
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
               transition={{ duration: 0.15 }}
-              className="relative w-full max-w-md bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl p-6 z-10 space-y-4"
+              className="relative w-full max-w-md bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl p-6 z-10 space-y-4"
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger)]/20 text-[var(--danger)] flex items-center justify-center shrink-0">
                   <Trash2 size={18} />
                 </div>
                 <div>
@@ -1843,7 +1838,7 @@ export default function AgentConsolePage() {
               </div>
 
               <div className="p-3.5 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border-subtle)] space-y-1">
-                <span className="text-[11px] text-[var(--text-secondary)] uppercase font-mono tracking-wider font-semibold">
+                <span className="text-[11px] text-[var(--text-secondary)] font-semibold">
                   Conversation Title
                 </span>
                 <p className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2">
@@ -1868,7 +1863,7 @@ export default function AgentConsolePage() {
                   type="button"
                   disabled={isDeleting}
                   onClick={confirmDeleteThread}
-                  className="px-4 py-2 text-xs font-bold rounded-xl bg-red-600 hover:bg-red-700 text-white transition-colors flex items-center gap-2 shadow-md cursor-pointer disabled:opacity-60"
+                  className="px-4 py-2 text-xs font-bold rounded-xl bg-[var(--danger)] hover:bg-[var(--danger)] text-white transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   {isDeleting ? (
                     <>
@@ -1896,7 +1891,7 @@ export default function AgentConsolePage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+              className="fixed inset-0 bg-black/60"
               onClick={() => !isRenaming && setThreadToRename(null)}
             />
             <motion.div
@@ -1904,7 +1899,7 @@ export default function AgentConsolePage() {
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
               transition={{ duration: 0.15 }}
-              className="relative w-full max-w-md bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl p-6 z-10 space-y-4"
+              className="relative w-full max-w-md bg-[var(--surface-primary)] border border-[var(--border-subtle)] rounded-2xl p-6 z-10 space-y-4"
             >
               <div className="flex items-center justify-between pb-2 border-b border-[var(--border-subtle)]">
                 <div className="flex items-center gap-2.5">
@@ -1952,7 +1947,7 @@ export default function AgentConsolePage() {
                   type="button"
                   disabled={isRenaming || !renameTitle.trim()}
                   onClick={confirmRenameThread}
-                  className="px-4 py-2 text-xs font-bold rounded-xl teal-button-primary transition-colors flex items-center gap-2 shadow-md cursor-pointer disabled:opacity-60"
+                  className="px-4 py-2 text-xs font-bold rounded-xl teal-button-primary transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   {isRenaming ? (
                     <>
@@ -1976,10 +1971,10 @@ export default function AgentConsolePage() {
             initial={{ opacity: 0, y: 20, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.95 }}
-            className={`fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-xl text-xs font-semibold border backdrop-blur-md ${
+            className={`fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl text-xs font-semibold border ${
               toast.type === 'error'
-                ? 'bg-red-500/90 text-white border-red-600'
-                : 'bg-emerald-600/95 text-white border-emerald-700'
+                ? 'bg-[var(--danger)]/90 text-white border-[var(--danger)]/40'
+                : 'bg-[var(--success)]/95 text-white border-[var(--success)]/40'
             }`}
           >
             {toast.type === 'error' ? <AlertTriangle size={15} /> : <CheckCircle2 size={15} />}

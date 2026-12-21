@@ -73,7 +73,7 @@ export default function ModelManagerPage() {
                 </div>
                 <div className="flex items-center gap-3 font-mono">
                   {typeof r.accuracy === 'number' && (
-                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
+                    <span className="text-[var(--success)] font-semibold flex items-center gap-1">
                       <CheckCircle2 size={13} /> {r.accuracy <= 1 ? `${(r.accuracy * 100).toFixed(1)}%` : r.accuracy.toFixed(3)}
                     </span>
                   )}

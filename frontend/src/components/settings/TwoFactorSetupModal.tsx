@@ -129,12 +129,12 @@ export function TwoFactorSetupModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="relative w-full max-w-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden p-6 text-[var(--text-primary)]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 animate-in fade-in duration-200">
+      <div className="relative w-full max-w-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-2xl overflow-hidden p-6 text-[var(--text-primary)]">
         {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-[var(--border-subtle)] mb-5">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-teal-500/10 border border-teal-500/30 flex items-center justify-center text-teal-600 dark:text-teal-400">
+            <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 flex items-center justify-center text-[var(--accent-primary)]">
               <ShieldCheck size={18} />
             </div>
             <div>
@@ -151,7 +151,7 @@ export function TwoFactorSetupModal({
         </div>
 
         {errorMessage && (
-          <div className="mb-4 bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+          <div className="mb-4 bg-[var(--danger-soft)] border border-[var(--danger)]/30 text-[var(--danger)] px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
             <AlertCircle size={15} className="shrink-0" />
             <span>{errorMessage}</span>
           </div>
@@ -167,10 +167,10 @@ export function TwoFactorSetupModal({
             <div className="flex flex-col sm:flex-row items-center gap-5 p-4 rounded-xl bg-[var(--surface-secondary)]/50 border border-[var(--border-subtle)]">
               {isLoading ? (
                 <div className="w-44 h-44 rounded-lg bg-[var(--surface-secondary)] flex items-center justify-center border border-[var(--border-subtle)]">
-                  <Loader2 size={24} className="animate-spin text-teal-500" />
+                  <Loader2 size={24} className="animate-spin text-[var(--accent-primary)]" />
                 </div>
               ) : qrCode ? (
-                <div className="p-2 bg-white rounded-xl shadow-sm shrink-0 border border-zinc-200">
+                <div className="p-2 bg-white rounded-xl shrink-0 border border-zinc-200">
                   <img src={qrCode} alt="2FA QR Code" className="w-40 h-40" />
                 </div>
               ) : (
@@ -180,7 +180,7 @@ export function TwoFactorSetupModal({
               )}
 
               <div className="flex-1 space-y-2 text-left">
-                <span className="text-[11px] font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
+                <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
                   Manual Entry Key
                 </span>
                 <div className="flex items-center gap-2">
@@ -193,13 +193,13 @@ export function TwoFactorSetupModal({
                     className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-all cursor-pointer"
                     title="Copy Secret"
                   >
-                    {copiedSecret ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                    {copiedSecret ? <Check size={14} className="text-[var(--success)]" /> : <Copy size={14} />}
                   </button>
                 </div>
                 {otpauthUri && (
                   <a
                     href={otpauthUri}
-                    className="inline-block text-[11px] text-teal-600 dark:text-teal-400 hover:underline font-semibold mt-1"
+                    className="inline-block text-[11px] text-[var(--accent-primary)] hover:underline font-semibold mt-1"
                   >
                     Open in Authenticator App &rarr;
                   </a>
@@ -222,7 +222,7 @@ export function TwoFactorSetupModal({
                 type="button"
                 disabled={isLoading || !secret}
                 onClick={() => setStep(2)}
-                className="px-4 py-2 text-xs font-bold rounded-xl teal-button-primary shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 text-xs font-bold rounded-xl teal-button-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 Next: Verify Code
               </button>
@@ -250,7 +250,7 @@ export function TwoFactorSetupModal({
                   onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, ""))}
                   placeholder="000000"
                   autoFocus
-                  className="w-full text-center tracking-[0.4em] font-mono text-lg font-bold py-2.5 px-3 bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-xl focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500/30"
+                  className="w-full text-center tracking-[0.4em] font-mono text-lg font-bold py-2.5 px-3 bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-xl focus:outline-none focus:border-[var(--accent-primary)]/40 focus:ring-1 focus:ring-[var(--accent-primary)]/30"
                 />
               </div>
             </div>
@@ -274,7 +274,7 @@ export function TwoFactorSetupModal({
                 <button
                   type="submit"
                   disabled={isLoading || verifyCode.trim().length !== 6}
-                  className="px-4 py-2 text-xs font-bold rounded-xl teal-button-primary shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-bold rounded-xl teal-button-primary flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {isLoading ? <Loader2 size={14} className="animate-spin" /> : "Verify & Activate"}
                 </button>
@@ -286,7 +286,7 @@ export function TwoFactorSetupModal({
         {/* Step 3: Backup Codes Storage */}
         {step === 3 && (
           <div className="space-y-4">
-            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+            <div className="p-3 rounded-xl bg-[var(--success-soft)] border border-[var(--success)]/20 text-[var(--success)] text-xs flex items-center gap-2">
               <Check size={16} className="shrink-0" />
               <span>Two-Factor Authentication is now active on your account!</span>
             </div>
@@ -300,7 +300,7 @@ export function TwoFactorSetupModal({
                 {backupCodes.map((code, idx) => (
                   <div
                     key={idx}
-                    className="p-1.5 bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-lg text-center font-bold tracking-wider"
+                    className="p-1.5 bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-lg text-center font-bold"
                   >
                     {code}
                   </div>
@@ -313,7 +313,7 @@ export function TwoFactorSetupModal({
                   onClick={handleCopyBackupCodes}
                   className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-secondary)] text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  {copiedBackupCodes ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                  {copiedBackupCodes ? <Check size={13} className="text-[var(--success)]" /> : <Copy size={13} />}
                   {copiedBackupCodes ? "Copied" : "Copy All Codes"}
                 </button>
                 <button
@@ -331,7 +331,7 @@ export function TwoFactorSetupModal({
               <button
                 type="button"
                 onClick={handleFinish}
-                className="px-5 py-2 text-xs font-bold rounded-xl teal-button-primary shadow-sm cursor-pointer"
+                className="px-5 py-2 text-xs font-bold rounded-xl teal-button-primary cursor-pointer"
               >
                 I have saved my backup codes
               </button>
