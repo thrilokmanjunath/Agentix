@@ -22,7 +22,7 @@ const PLATFORMS: PlatformOption[] = [
     arch: 'M1 / M2 / M3 / M4 (ARM64)',
     format: '.dmg',
     href: '/download/mac?arch=arm64',
-    downloadName: 'Agentix-1.3.0-arm64.dmg',
+    downloadName: 'Agentix-1.2.0-arm64.dmg',
     icon: AppleLogo,
   },
   {
@@ -31,7 +31,7 @@ const PLATFORMS: PlatformOption[] = [
     arch: 'Intel Core (x86_64)',
     format: '.dmg',
     href: '/download/mac?arch=x64',
-    downloadName: 'Agentix-1.3.0-x64.dmg',
+    downloadName: 'Agentix-1.2.0-x64.dmg',
     icon: AppleLogo,
   },
   {
@@ -40,7 +40,7 @@ const PLATFORMS: PlatformOption[] = [
     arch: 'Windows 10 / 11 (64-bit)',
     format: '.msi',
     href: '/download/windows',
-    downloadName: 'Agentix-1.3.0-x64.msi',
+    downloadName: 'Agentix-1.2.0-x64.msi',
     icon: WindowsLogo,
   },
   {
@@ -75,7 +75,7 @@ export default function DownloadButton({ className = '' }: { className?: string 
   return (
     <div className={`relative inline-flex items-center ${className}`}>
       {/* Primary Split Button */}
-      <div className="inline-flex rounded-xl border border-stone-800 bg-stone-900 text-white overflow-hidden">
+      <div className="inline-flex rounded-xl shadow-sm border border-stone-800 bg-stone-900 text-white overflow-hidden">
         <a
           href={selectedPlatform.href}
           onClick={() => {
@@ -104,7 +104,7 @@ export default function DownloadButton({ className = '' }: { className?: string 
       </div>
 
       {showGatekeeperHelp && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 text-left space-y-2">
+        <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 shadow-2xl p-4 text-left space-y-2">
           <div className="flex items-start justify-between gap-3">
             <div className="text-xs font-semibold text-stone-900 dark:text-stone-100">
               Opening Agentix on macOS (15+)
@@ -129,9 +129,9 @@ export default function DownloadButton({ className = '' }: { className?: string 
       {isOpen && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setIsOpen(false)} />
-          <div className="absolute right-0 top-full mt-2 w-72 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 z-50 p-2 space-y-1">
-            <div className="px-3 py-2 text-xs font-semibold text-stone-400 border-b border-stone-100 dark:border-stone-800">
-              Select Architecture (v1.3.0)
+          <div className="absolute right-0 top-full mt-2 w-72 rounded-2xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 shadow-xl z-50 p-2 space-y-1">
+            <div className="px-3 py-2 text-xs font-semibold text-stone-400 uppercase tracking-wider border-b border-stone-100 dark:border-stone-800">
+              Select Architecture (v1.2.0)
             </div>
 
             {PLATFORMS.map((platform) => {
@@ -150,11 +150,11 @@ export default function DownloadButton({ className = '' }: { className?: string 
                   }}
                   className={`flex items-start gap-3 p-2.5 rounded-xl text-left transition ${
                     isSelected
-                      ? 'bg-[var(--warning-soft)] text-[var(--warning)] '
+                      ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
                       : 'hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-200'
                   }`}
                 >
-                  <ItemIcon className={`w-4 h-4 mt-0.5 ${isSelected ? 'text-[var(--warning)] ' : 'text-stone-600 dark:text-stone-300'}`} />
+                  <ItemIcon className={`w-4 h-4 mt-0.5 ${isSelected ? 'text-amber-600 dark:text-amber-400' : 'text-stone-600 dark:text-stone-300'}`} />
                   <div className="flex-1">
                     <div className="text-xs font-semibold flex items-center justify-between">
                       <span>{platform.name}</span>
@@ -162,12 +162,12 @@ export default function DownloadButton({ className = '' }: { className?: string 
                     </div>
                     <div className="text-[11px] text-stone-500 dark:text-stone-400">{platform.arch}</div>
                   </div>
-                  {isSelected && <Check className="w-4 h-4 text-[var(--warning)]" />}
+                  {isSelected && <Check className="w-4 h-4 text-amber-600" />}
                 </a>
               );
             })}
 
-            <div className="p-2.5 rounded-xl bg-[var(--warning-soft)] border border-[var(--warning)]/20 text-[10px] text-[var(--warning)] space-y-1">
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[10px] text-amber-700 dark:text-amber-300 space-y-1">
               <div className="font-semibold flex items-center gap-1">
                 <span>Desktop Installation Notes:</span>
               </div>

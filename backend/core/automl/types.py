@@ -144,7 +144,6 @@ class AutoMLSummary(BaseModel):
     rows: int
     cols: int
     features: List[str]
-    raw_columns: Optional[List[str]] = None
     best_model: str
     best_algorithm_id: Optional[str] = None
     best_score: float

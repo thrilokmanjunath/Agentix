@@ -265,10 +265,7 @@ def test_permutation_importance_for_hist_gradient_boosting():
 def test_xai_endpoint_surrogate_and_eda_fallbacks(test_client, monkeypatch):
     from core.api.v1 import routes_platform
 
-    from types import SimpleNamespace
-
-    # A known dataset with no run: the endpoint now 404s for unknown datasets.
-    monkeypatch.setattr(routes_platform, "_latest_dataset_and_run", lambda db, name: (SimpleNamespace(owner_id=None), None))
+    monkeypatch.setattr(routes_platform, "_latest_dataset_and_run", lambda db, name: (None, None))
     monkeypatch.setattr(routes_platform.data_service, "get_dataset", lambda name: None)
 
     # Case 1: Persisted HistGradientBoosting winner with empty {} importances + Ridge surrogate
@@ -306,10 +303,7 @@ def test_xai_endpoint_surrogate_and_eda_fallbacks(test_client, monkeypatch):
     assert res.status_code == 200
     payload = res.json()["data"]
     assert payload is not None
-    # Importance comes from the best-ranked candidate that has it (lowest MAE),
-    # and the payload says it is not from the winning model.
-    assert payload["method"] == "model_native_linear"
-    assert payload["from_other_model"] is True
+    assert payload["method"] == "surrogate_model_attribution"
     assert payload["model"] == "Autoregressive Lagged Ridge"
     assert payload["best_model"] == "Autoregressive HistGradientBoosting"
     assert payload["top_drivers"] == ["IMDB Rating", "US Gross", "Production Budget"]
@@ -331,8 +325,7 @@ def test_xai_endpoint_surrogate_and_eda_fallbacks(test_client, monkeypatch):
     assert res_eda.status_code == 200
     payload_eda = res_eda.json()["data"]
     assert payload_eda is not None
-    assert payload_eda["method"] == "correlation"
-    assert payload_eda["is_preliminary"] is True
+    assert payload_eda["method"] == "pearson_target_correlation"
     assert payload_eda["top_drivers"] == ["Glucose", "BMI"]
     assert payload_eda["importances"]["Glucose"] == 0.72
 

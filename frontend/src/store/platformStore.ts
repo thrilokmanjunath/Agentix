@@ -169,126 +169,6 @@ export interface MLOpsData {
   deployments: number;
 }
 
-/** Readable message for a failed upload or API call. */
-export function uploadErrorMessage(err: unknown): string {
-  const e = err as { response?: { data?: { detail?: unknown } }; message?: string };
-  const raw = e?.response?.data?.detail ?? e?.message ?? String(err);
-  if (raw === 'Network Error' || raw === 'Load failed') {
-    return 'The connection to the Agentix engine dropped. Retry: the upload resumes where it stopped.';
-  }
-  if (typeof raw === 'string') return raw;
-  if (raw && typeof raw === 'object' && 'message' in (raw as Record<string, unknown>)) {
-    return String((raw as Record<string, unknown>).message);
-  }
-  return JSON.stringify(raw);
-}
-
-/**
- * Upload one file with the resumable chunk protocol (v2) and start its
- * pipeline. Independent of the store, so the Data Dock can run a queue of
- * several files and track each one separately.
- */
-export async function uploadFileResumable(
-  file: File,
-  onProgress?: (percent: number) => void,
-): Promise<{ job_id: string; dataset_name: string }> {
-  const CHUNK_SIZE = 2 * 1024 * 1024;
-  const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
-  const MAX_RETRIES = 4;
-  // The upload id is remembered per file so an interrupted upload (crash,
-  // sleep, network drop) continues where it stopped.
-  const resumeKey = `agentix_upload:${file.name}:${file.size}:${file.lastModified}`;
-  let uploadId: string | null = null;
-  let alreadyReceived = new Set<number>();
-  try {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem(resumeKey) : null;
-    if (saved) {
-      const st = await backendAxios.get(`/api/v1/dataset/upload/${saved}/status`);
-      if (st.data?.protocol === 2 && st.data?.total_chunks === totalChunks) {
-        uploadId = saved;
-        alreadyReceived = new Set<number>(st.data.received_chunks || []);
-      }
-    }
-  } catch {
-    uploadId = null;
-  }
-
-  if (!uploadId) {
-    const initRes = await backendAxios.post('/api/v1/dataset/upload/init', {
-      file_name: file.name,
-      total_chunks: totalChunks,
-      total_size: file.size,
-      chunk_size: CHUNK_SIZE,
-    });
-    uploadId = initRes.data.upload_id as string;
-    try {
-      localStorage.setItem(resumeKey, uploadId);
-    } catch {
-      /* storage unavailable: upload still works, just not resumable */
-    }
-  }
-
-  const sha256Hex = async (blob: Blob): Promise<string | null> => {
-    try {
-      const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
-      return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
-    } catch {
-      return null;
-    }
-  };
-
-  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-    if (!alreadyReceived.has(chunkIndex)) {
-      const start = chunkIndex * CHUNK_SIZE;
-      const chunk = file.slice(start, Math.min(start + CHUNK_SIZE, file.size));
-      const digest = await sha256Hex(chunk);
-      const formData = new FormData();
-      formData.append('chunk', chunk);
-      formData.append('upload_id', uploadId);
-      formData.append('chunk_index', chunkIndex.toString());
-      if (digest) formData.append('chunk_sha256', digest);
-
-      let attempt = 0;
-      for (;;) {
-        try {
-          await backendAxios.post('/api/v1/dataset/upload/chunk', formData);
-          break;
-        } catch (chunkErr: unknown) {
-          attempt++;
-          if (attempt >= MAX_RETRIES) {
-            throw new Error(`Part ${chunkIndex + 1} of ${totalChunks} failed ${MAX_RETRIES} times (${uploadErrorMessage(chunkErr)}). Retry to resume from here.`);
-          }
-          await new Promise((res) => setTimeout(res, 1000 * attempt));
-        }
-      }
-    }
-    onProgress?.(Math.round(((chunkIndex + 1) / totalChunks) * 100));
-  }
-
-  const completeRes = await backendAxios.post('/api/v1/dataset/upload/complete', {
-    upload_id: uploadId,
-    file_name: file.name,
-  });
-  try {
-    localStorage.removeItem(resumeKey);
-  } catch {
-    /* ignore */
-  }
-  return { job_id: completeRes.data.job_id, dataset_name: completeRes.data.dataset_name };
-}
-
-/** Fetch one job's status without touching the store's single-job state. */
-export async function fetchJobStatus(jobId: string): Promise<JobStatus> {
-  const res = await backendAxios.get(`/api/v1/jobs/${jobId}`);
-  return res.data as JobStatus;
-}
-
-/** The file name a person uploaded, without the internal upload-id prefix. */
-export function displayDatasetName(name?: string | null): string {
-  if (!name) return '';
-  return name.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_/i, '');
-}
-
 export interface JobStatus {
   job_id: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
@@ -488,9 +368,106 @@ export const usePlatformStore = create<PlatformState>()(
   },
 
   uploadDataset: async (file: File) => {
+    if (get().workflowState === 'Failed') {
+      // Do not proceed if already failed. User must clear/retry explicitly.
+    }
     set({ isLoading: true, error: null, currentJobId: null, jobStatus: null, uploadProgress: 0, workflowState: 'Uploading' });
     try {
-      const { job_id, dataset_name } = await uploadFileResumable(file, (pct) => set({ uploadProgress: pct }));
+      const CHUNK_SIZE = 2 * 1024 * 1024; // 2MB chunks (safe under Vercel's 4.5MB serverless limit)
+      const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+      const MAX_RETRIES = 4;
+      // Resumable protocol v2: the upload id is remembered per file so an
+      // interrupted upload (crash, sleep, network drop) continues where it stopped.
+      const resumeKey = `agentix_upload:${file.name}:${file.size}:${file.lastModified}`;
+      let uploadId: string | null = null;
+      let alreadyReceived = new Set<number>();
+      try {
+        const saved = typeof window !== 'undefined' ? localStorage.getItem(resumeKey) : null;
+        if (saved) {
+          const st = await backendAxios.get(`/api/v1/dataset/upload/${saved}/status`);
+          if (st.data?.protocol === 2 && st.data?.total_chunks === totalChunks) {
+            uploadId = saved;
+            alreadyReceived = new Set<number>(st.data.received_chunks || []);
+          }
+        }
+      } catch {
+        uploadId = null;
+      }
+
+      if (!uploadId) {
+        const initRes = await backendAxios.post('/api/v1/dataset/upload/init', {
+          file_name: file.name,
+          total_chunks: totalChunks,
+          total_size: file.size,
+          chunk_size: CHUNK_SIZE,
+        });
+        uploadId = initRes.data.upload_id as string;
+        try {
+          localStorage.setItem(resumeKey, uploadId);
+        } catch {
+          /* storage unavailable: upload still works, just not resumable */
+        }
+      }
+
+      const sha256Hex = async (blob: Blob): Promise<string | null> => {
+        try {
+          const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+          return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+        } catch {
+          return null;
+        }
+      };
+
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        if (alreadyReceived.has(chunkIndex)) {
+          set({ uploadProgress: Math.round(((chunkIndex + 1) / totalChunks) * 100) });
+          continue;
+        }
+        const start = chunkIndex * CHUNK_SIZE;
+        const end = Math.min(start + CHUNK_SIZE, file.size);
+        const chunk = file.slice(start, end);
+        const digest = await sha256Hex(chunk);
+
+        const formData = new FormData();
+        formData.append('chunk', chunk);
+        formData.append('upload_id', uploadId);
+        formData.append('chunk_index', chunkIndex.toString());
+        if (digest) formData.append('chunk_sha256', digest);
+
+        let attempt = 0;
+        let success = false;
+        let lastChunkError: unknown = null;
+        while (attempt < MAX_RETRIES && !success) {
+          try {
+            await backendAxios.post('/api/v1/dataset/upload/chunk', formData);
+            success = true;
+          } catch (chunkErr: unknown) {
+            lastChunkError = chunkErr;
+            attempt++;
+            if (attempt >= MAX_RETRIES) {
+              const errAny = lastChunkError as { response?: { data?: { detail?: string } }; message?: string };
+              const detail = errAny?.response?.data?.detail || errAny?.message || 'Unknown upload error';
+              throw new Error(`Failed to upload chunk ${chunkIndex} after ${MAX_RETRIES} attempts: ${detail}. Retry the upload to resume from this point.`);
+            }
+            await new Promise(res => setTimeout(res, 1000 * attempt)); // exponential backoff
+          }
+        }
+
+        set({ uploadProgress: Math.round(((chunkIndex + 1) / totalChunks) * 100) });
+      }
+
+      // Complete upload
+      const completeRes = await backendAxios.post('/api/v1/dataset/upload/complete', {
+        upload_id: uploadId,
+        file_name: file.name
+      });
+      try {
+        localStorage.removeItem(resumeKey);
+      } catch {
+        /* ignore */
+      }
+
+      const { job_id, dataset_name } = completeRes.data;
       set({
         datasetName: dataset_name,
         currentJobId: job_id,
@@ -507,11 +484,16 @@ export const usePlatformStore = create<PlatformState>()(
           result: null,
         },
         isLoading: false,
-        workflowState: 'Processing',
       });
+      set({ workflowState: 'Processing' });
       return { job_id, dataset_name };
-    } catch (err: unknown) {
-      set({ error: uploadErrorMessage(err), isLoading: false, workflowState: 'Failed' });
+    } catch (err: any) {
+      const rawDetail = err.response?.data?.detail || err.message || String(err);
+      const errorDetail =
+        rawDetail === 'Network Error' || rawDetail === 'Load failed'
+          ? 'Network connection interrupted while communicating with local Agentix backend. Please retry or verify the desktop engine is running.'
+          : rawDetail;
+      set({ error: typeof errorDetail === 'string' ? errorDetail : JSON.stringify(errorDetail), isLoading: false, workflowState: 'Failed' });
       return null;
     }
   },

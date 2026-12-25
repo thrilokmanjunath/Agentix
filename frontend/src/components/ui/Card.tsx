@@ -12,17 +12,18 @@ export function Card({
   children,
   ...props
 }: CardProps) {
-  // Flat surfaces: a 1px border defines the region (common region), no shadow.
-  let variantStyles = 'bg-[var(--surface-primary)] border border-[var(--border-subtle)]';
+  let variantStyles = 'bg-[var(--surface-primary)] border border-[var(--border-subtle)] shadow-sm';
   if (variant === 'elevated') {
-    variantStyles = 'bg-[var(--surface-primary)] border border-[var(--border-strong)]';
+    variantStyles = 'bg-[var(--surface-primary)] border border-[var(--border-strong)] shadow-md';
   } else if (variant === 'teal' || variant === 'gold') {
-    variantStyles = 'bg-[var(--surface-primary)] border border-[var(--accent-primary)]/40';
+    variantStyles = 'bg-[var(--surface-primary)] border border-[var(--accent-primary)]/40 shadow-sm shadow-[var(--accent-soft-alpha)]';
+  } else if (variant === 'glass') {
+    variantStyles = 'teal-glass';
   }
 
   return (
     <div
-      className={`rounded-lg min-w-0 overflow-hidden ${variantStyles} ${className}`}
+      className={`rounded-xl transition-all duration-200 min-w-0 overflow-hidden ${variantStyles} ${className}`}
       {...props}
     >
       {children}

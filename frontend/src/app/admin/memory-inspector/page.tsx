@@ -111,7 +111,7 @@ export default function MemoryInspectorPage() {
               <span className="font-semibold text-[var(--text-primary)] flex items-center gap-2">
                 <Database size={14} /> {e.name}
               </span>
-              <span className="text-[10px] text-[var(--text-secondary)]">{e.type}</span>
+              <span className="font-mono text-[10px] uppercase text-[var(--text-secondary)]">{e.type}</span>
             </div>
             <div className="font-mono text-xs text-[var(--text-secondary)]">{e.detail}</div>
           </div>

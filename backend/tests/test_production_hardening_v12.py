@@ -274,10 +274,7 @@ def test_upload_session_idor_and_ssrf_blocked():
         json={"provider": "ollama", "base_url": "http://169.254.169.254/latest/meta-data"},
         headers=h1,
     )
-    # Non-admins are now refused before the URL is even validated (403);
-    # for admins the SSRF validator still answers 400 (covered in
-    # test_rbac_matrix / test_security_remediation).
-    assert ssrf_res.status_code in (400, 403)
+    assert ssrf_res.status_code == 400
 
     # DataService isolation: tenant2 never reads tenant1's cache entry
     data_service.store_dataset("shared_name.csv", {"target_column": "secret_col"}, user_id=u1_id)

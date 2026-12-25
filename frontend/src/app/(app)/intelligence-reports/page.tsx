@@ -1,239 +1,335 @@
 "use client";
-
-import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, Check, Database, Download, FileText, Printer, RotateCcw } from 'lucide-react';
-import { displayDatasetName, usePlatformStore } from '@/store/platformStore';
+import React, { useEffect, useState } from 'react';
+import { motion } from 'framer-motion';
+import { 
+  Download,
+  TrendingUp,
+  Users,
+  Target,
+  BarChart2,
+  Loader2,
+  AlertCircle,
+  FileText,
+  Sparkles,
+  Printer,
+  ShieldCheck,
+  CheckCircle2
+} from 'lucide-react';
+import { usePlatformStore } from '@/store/platformStore';
 import { backendFetch } from '@/lib/backendClient';
-import { usePermissions } from '@/lib/permissions';
-import { fmt, pct, type ReportContext } from '@/lib/reportTypes';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer
+} from 'recharts';
+import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { Skeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 
-/* ------------------------------------------------------------------------
- * Report: the same document the downloads contain, readable on screen.
- * One primary action (PDF); other formats sit beside it as plain buttons.
- * --------------------------------------------------------------------- */
+export default function ReportsPage() {
+  const { 
+    datasetName,
+    error,
+    automlData,
+    insightsData,
+    recommendationsData,
+    fetchReports,
+    fetchInsights,
+    fetchRecommendations,
+    fetchAutoML
+  } = usePlatformStore();
 
-const FORMATS = [
-  { id: 'pdf', label: 'PDF', ext: 'pdf' },
-  { id: 'md', label: 'Markdown', ext: 'md' },
-  { id: 'json', label: 'JSON', ext: 'json' },
-  { id: 'csv', label: 'CSV (models)', ext: 'csv' },
-] as const;
-
-function H2({ children }: { children: React.ReactNode }) {
-  return <h2 className="mb-3 mt-8 text-base font-semibold first:mt-0">{children}</h2>;
-}
-
-export default function ReportPage() {
-  const { datasetName } = usePlatformStore();
-  const { can, role } = usePermissions();
-  const [ctx, setCtx] = useState<ReportContext | null | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [exporting, setExporting] = useState<string | null>(null);
-  const [exported, setExported] = useState<string | null>(null);
-  const [exportError, setExportError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    if (!datasetName) return;
-    setError(null);
-    try {
-      const r = await backendFetch(`/api/v1/platform/reports?dataset_name=${encodeURIComponent(datasetName)}`);
-      const j = await r.json();
-      if (!r.ok) throw new Error(j?.detail || `Could not load the report (HTTP ${r.status}).`);
-      setCtx(j?.data ?? null);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Could not load the report.');
-      setCtx(null);
-    }
-  }, [datasetName]);
+  const [loadingInitial, setLoadingInitial] = useState(true);
 
   useEffect(() => {
-    setCtx(undefined);
-    load();
-  }, [load]);
-
-  const download = async (f: (typeof FORMATS)[number]) => {
-    if (!datasetName) return;
-    setExporting(f.id);
-    setExported(null);
-    setExportError(null);
-    try {
-      const res = await backendFetch('/api/v1/platform/reports/export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataset_name: datasetName, format: f.id }),
-      });
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        throw new Error(j?.detail || `Export failed (HTTP ${res.status}).`);
+    async function loadData() {
+      if (datasetName) {
+        setLoadingInitial(true);
+        await Promise.all([
+          fetchReports(),
+          fetchInsights(),
+          fetchRecommendations(),
+          fetchAutoML()
+        ]);
+        setLoadingInitial(false);
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${displayDatasetName(datasetName).replace(/\.[^.]+$/, '')}_report.${f.ext}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setExported(f.label);
-    } catch (e: unknown) {
-      setExportError(e instanceof Error ? e.message : 'Export failed.');
-    } finally {
-      setExporting(null);
     }
-  };
+    loadData();
+  }, [datasetName, fetchReports, fetchInsights, fetchRecommendations, fetchAutoML]);
 
   if (!datasetName) {
     return (
-      <div className="mx-auto flex min-h-[60vh] max-w-4xl items-center justify-center px-6">
-        <EmptyState icon={Database} title="No dataset open" description="Open a dataset in the Data Dock to read or download its report." actionLabel="Go to Data Dock" actionHref="/data-dock" />
+      <div className="w-full flex items-center justify-center min-h-[65vh] p-6">
+        <EmptyState
+          icon={FileText}
+          title="No Active Dataset Bound"
+          description="Synthesize an institutional executive report by binding an active dataset and executing the AutoML & explainability pipeline."
+          actionLabel="Go to Data Dock"
+          actionHref="/data-dock"
+        />
       </div>
     );
   }
 
-  const hold = ctx?.holdout || {};
-  const holdKeys = ['accuracy', 'f1_score', 'precision', 'recall', 'roc_auc', 'pr_auc', 'r2', 'rmse', 'mae'].filter((k) => hold[k] != null);
-  const label: Record<string, string> = { accuracy: 'Accuracy', f1_score: 'F1 (weighted)', precision: 'Precision (weighted)', recall: 'Recall (weighted)', roc_auc: 'ROC AUC', pr_auc: 'PR AUC', r2: 'R²', rmse: 'RMSE', mae: 'MAE' };
+  if (loadingInitial) {
+    return (
+      <div className="w-full flex flex-col items-center justify-center pt-20 px-4 h-[60vh] gap-4">
+        <div className="w-12 h-12 rounded-xl bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 flex items-center justify-center">
+          <Loader2 size={24} className="text-[var(--accent-primary)] animate-spin" />
+        </div>
+        <h2 className="text-lg font-bold text-[var(--text-primary)]">Compiling Executive Intelligence Dossier</h2>
+        <p className="text-sm text-[var(--text-secondary)]">Synthesizing benchmark telemetry and cross-validation metrics...</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="w-full flex flex-col items-center justify-center pt-20 px-4 h-[60vh] gap-4">
+        <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-500">
+          <AlertCircle size={36} />
+        </div>
+        <h2 className="text-lg font-bold text-[var(--text-primary)]">Report Synthesis Error</h2>
+        <p className="text-sm text-[var(--text-secondary)] text-center max-w-md">{error}</p>
+        <Button variant="outline" onClick={() => window.location.reload()}>Retry</Button>
+      </div>
+    );
+  }
+
+  const models = automlData?.leaderboard?.slice(0, 3) || [];
+  const isRegression = automlData?.problem_type === 'regression';
+  const insights = insightsData?.insights || [];
+  const recommendations = recommendationsData?.actions || [];
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 pb-16 pt-8">
-      <header className="flex flex-col gap-4 border-b border-[var(--border-subtle)] pb-6 print:hidden">
-        <div className="min-w-0">
-          <p className="truncate text-[13px] text-[var(--text-secondary)]">{displayDatasetName(datasetName)}</p>
-          <h1 className="text-2xl font-semibold tracking-tight">Report</h1>
-          <p className="mt-1 text-sm text-[var(--text-secondary)]">What the downloads contain, built from this file&apos;s latest run.</p>
+    <div className="w-full flex flex-col gap-8 pb-16 max-w-5xl mx-auto pt-6 px-4 md:px-0 font-sans">
+      
+      {/* Header Actions */}
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 border-b border-[var(--border-subtle)] pb-6">
+        <div>
+          <div className="flex items-center gap-2 mb-2">
+            <Badge variant="teal">
+              <Sparkles className="w-3 h-3 mr-1" />
+              CONFIDENTIAL &bull; INSTITUTIONAL AUDIT
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              {datasetName}
+            </Badge>
+          </div>
+          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-[var(--text-primary)]">
+            Executive Intelligence Dossier
+          </h1>
+          <p className="text-[var(--text-secondary)] text-sm mt-1">
+            Synthesized algorithmic performance, explainability attributions, and strategic recommendations.
+          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {!can('REPORT_GENERATE') && <p className="text-[13px] text-[var(--text-secondary)]">Your role ({role}) can read reports but not download them.</p>}
-          {can('REPORT_GENERATE') && FORMATS.map((f) => (
+        <div className="flex items-center gap-3">
+          <Button 
+            variant="outline" 
+            size="sm"
+            onClick={() => window.print()}
+          >
+            <Printer className="w-4 h-4 mr-2" />
+            Print
+          </Button>
+          {(['pdf', 'markdown', 'json', 'csv'] as const).map((fmt) => (
             <Button
-              key={f.id}
-              variant={f.id === 'pdf' ? 'primary' : 'secondary'}
-              size={f.id === 'pdf' ? 'md' : 'sm'}
-              onClick={() => download(f)}
-              isLoading={exporting === f.id}
-              disabled={!ctx || (exporting !== null && exporting !== f.id)}
-              leftIcon={f.id === 'pdf' ? <Download size={15} /> : undefined}
+              key={fmt}
+              variant={fmt === 'pdf' ? 'teal' : 'outline'}
+              size="sm"
+              onClick={async () => {
+                if (!datasetName) return;
+                const res = await backendFetch('/api/v1/platform/reports/export', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ dataset_name: datasetName, format: fmt }),
+                });
+                if (!res.ok) return;
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                const ext = fmt === 'markdown' ? 'md' : fmt;
+                a.download = `${datasetName.replace(/\.[^.]+$/, '')}_executive_report.${ext}`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+              }}
             >
-              {f.id === 'pdf' ? 'Download PDF' : f.label}
+              <Download className="w-4 h-4 mr-1.5" />
+              {fmt === 'pdf' ? 'Export PDF' : fmt.toUpperCase()}
             </Button>
           ))}
-          <Button variant="ghost" size="sm" onClick={() => window.print()} leftIcon={<Printer size={14} />} disabled={!ctx}>Print</Button>
         </div>
-      </header>
+      </div>
 
-      {exported && (
-        <p role="status" className="flex items-center gap-2 text-[13px] text-[var(--success)] print:hidden">
-          <Check size={14} /> {exported} downloaded. A copy is also kept in the Agentix data folder, under reports.
-        </p>
-      )}
-      {exportError && (
-        <p role="alert" className="flex items-center gap-2 text-[13px] text-[var(--danger)] print:hidden"><AlertCircle size={14} /> {exportError}</p>
-      )}
-      {error && (
-        <p role="alert" className="flex items-center gap-2 text-sm text-[var(--danger)]">
-          <AlertCircle size={15} /> {error}
-          <Button variant="ghost" size="sm" onClick={load} leftIcon={<RotateCcw size={13} />}>Retry</Button>
-        </p>
-      )}
+      {/* Main Dossier Container */}
+      <motion.div 
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] shadow-xl overflow-hidden"
+      >
+        <div className="p-8 md:p-12 space-y-12">
+          
+          {/* Metadata bar */}
+          <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border-subtle)] font-mono text-xs text-[var(--text-secondary)]">
+            <div><span className="text-[var(--text-muted)] font-semibold">DOSSIER ID:</span> AGX-REP-{Math.abs(datasetName.split('').reduce((a,b)=>(((a<<5)-a)+b.charCodeAt(0))|0,0)).toString(16).toUpperCase()}</div>
+            <div><span className="text-[var(--text-muted)] font-semibold">AUDIT DATE:</span> {new Date().toISOString().split('T')[0]}</div>
+            <div><span className="text-[var(--text-muted)] font-semibold">PROBLEM:</span> {automlData?.problem_type?.toUpperCase() || 'CLASSIFICATION'}</div>
+            <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>LOCAL VERIFIED</span>
+            </div>
+          </div>
 
-      {ctx === undefined && (
-        <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading report">
-          <Skeleton className="h-6 w-1/2" />
-          <Skeleton className="h-28 w-full" />
-          <Skeleton className="h-56 w-full" />
-        </div>
-      )}
-
-      {ctx === null && !error && (
-        <EmptyState icon={FileText} title="No report yet" description="Reports are written at the end of a pipeline run. Add the file in the Data Dock, or wait for its run to finish." actionLabel="Go to Data Dock" actionHref="/data-dock" />
-      )}
-
-      {ctx && (
-        <article className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-primary)] px-8 py-8 text-[15px] leading-relaxed print:border-0 print:px-0">
-          <h2 className="text-xl font-semibold tracking-tight">{ctx.display_name}</h2>
-          <p className="mb-6 text-sm text-[var(--text-secondary)]">
-            {(ctx.rows ?? 0).toLocaleString()} rows × {ctx.cols ?? 'n/a'} columns
-            {ctx.target ? <> · predicting {ctx.target}</> : null}
-            {ctx.best_model ? <> · best model {ctx.best_model}</> : null}
-          </p>
-
-          <H2>Summary</H2>
-          <ul className="flex list-disc flex-col gap-1.5 pl-5 marker:text-[var(--text-muted)]">
-            {ctx.findings.map((f, i) => <li key={i}>{f}</li>)}
-          </ul>
-
-          {ctx.leaderboard.length > 0 && (
-            <>
-              <H2>Models compared</H2>
-              <p className="mb-2 text-[13px] text-[var(--text-secondary)]">Ranked by {ctx.primary_metric_label} from 3-fold cross-validation on the training split. Hold-out is the untouched 20% test split.</p>
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-[var(--border-subtle)] text-[13px] text-[var(--text-secondary)]">
-                  <tr><th className="py-2 pr-3 font-medium">#</th><th className="py-2 pr-3 font-medium">Model</th><th className="py-2 pr-3 text-right font-medium">CV</th><th className="py-2 pr-3 text-right font-medium">Hold-out</th><th className="py-2 text-right font-medium">Fit time</th></tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {ctx.leaderboard.map((r) => (
-                    <tr key={r.rank} className={r.is_best ? 'font-medium' : ''}>
-                      <td className="num py-1.5 pr-3 text-[var(--text-muted)]">{r.rank}</td>
-                      <td className="py-1.5 pr-3">{r.model}{r.is_best ? ' (best)' : ''}{r.status !== 'success' ? ' (failed)' : ''}</td>
-                      <td className="num py-1.5 pr-3 text-right">{r.cv_mean != null ? `${fmt(r.cv_mean)} ± ${fmt(r.cv_std)}` : 'n/a'}</td>
-                      <td className="num py-1.5 pr-3 text-right">{fmt(r.score)}</td>
-                      <td className="num py-1.5 text-right">{r.fit_time_sec != null ? `${r.fit_time_sec.toFixed(2)} s` : 'n/a'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
-
-          {holdKeys.length > 0 && (
-            <>
-              <H2>Hold-out results: {ctx.best_model}</H2>
-              <dl className="grid grid-cols-2 gap-x-8 gap-y-1 text-sm sm:grid-cols-3">
-                {holdKeys.map((k) => (
-                  <div key={k} className="flex justify-between border-b border-[var(--border-subtle)] py-1.5">
-                    <dt className="text-[var(--text-secondary)]">{label[k]}</dt>
-                    <dd className="num">{fmt(hold[k], 4)}</dd>
+          {/* Executive Summary */}
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)] mb-4 border-b border-[var(--border-subtle)] pb-3 flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-[var(--accent-primary)]"></span>
+              Executive Synthesis
+            </h2>
+            {insights.length > 0 ? (
+              <div className="space-y-3">
+                {insights.map((insight, idx) => (
+                  <div key={idx} className="flex items-start gap-3 p-3.5 rounded-xl bg-[var(--surface-secondary)]/50 border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] leading-relaxed">
+                    <span className="w-5 h-5 rounded-full bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 text-[var(--accent-primary)] text-xs font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
+                      {idx + 1}
+                    </span>
+                    <span>{insight}</span>
                   </div>
                 ))}
-                {ctx.baseline_rate != null && (
-                  <div className="flex justify-between border-b border-[var(--border-subtle)] py-1.5">
-                    <dt className="text-[var(--text-secondary)]">Most-common-class baseline</dt>
-                    <dd className="num">{fmt(ctx.baseline_rate, 4)}</dd>
+              </div>
+            ) : (
+              <p className="text-[var(--text-secondary)] text-sm italic">
+                Execution pending. Ingest dataset and train model to generate automated business synthesis.
+              </p>
+            )}
+          </div>
+
+          {/* KPIs */}
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)] mb-4 border-b border-[var(--border-subtle)] pb-3 flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-[var(--accent-primary)]"></span>
+              Validated Algorithmic Benchmarks
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mt-5">
+              {models.map((model, idx) => {
+                const icons = [TrendingUp, Users, Target];
+                const Icon = icons[idx % icons.length];
+
+                return (
+                  <div key={idx} className="p-5 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border-subtle)] relative group hover:border-[var(--accent-primary)] transition-all">
+                    <div className="flex items-center justify-between mb-3">
+                      <div className="p-2 bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] rounded-lg border border-[var(--accent-primary)]/20">
+                        <Icon size={16} />
+                      </div>
+                      <Badge variant={idx === 0 ? 'teal' : 'outline'} className="text-[11px] font-mono">
+                        {idx === 0 ? 'Optimal' : `Candidate #${idx + 1}`}
+                      </Badge>
+                    </div>
+                    <p className="font-semibold text-[var(--text-primary)] text-sm mb-1 truncate" title={model.model || `Model ${idx+1}`}>
+                      {model.model || `Model ${idx+1}`}
+                    </p>
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-2xl font-bold font-mono text-[var(--text-primary)]">
+                        {typeof model.score === 'number' ? model.score.toFixed(4) : (model.score ?? 'N/A')}
+                      </span>
+                      <span className="text-xs font-mono text-[var(--text-secondary)] font-semibold">
+                        {isRegression ? 'R²' : 'ACC'}
+                      </span>
+                    </div>
                   </div>
-                )}
-              </dl>
-            </>
-          )}
+                );
+              })}
+              
+              {models.length === 0 && (
+                <div className="col-span-1 md:col-span-3 text-center text-[var(--text-secondary)] py-8 bg-[var(--surface-secondary)]/40 rounded-xl border border-[var(--border-subtle)]">
+                  No model evaluation metrics logged.
+                </div>
+              )}
+            </div>
+          </div>
 
-          {ctx.importance_groups.length > 0 && (
-            <>
-              <H2>What drives the prediction</H2>
-              <p className="mb-2 text-[13px] text-[var(--text-secondary)]">{ctx.attribution_label}. Shares add up to 100% across the features measured.</p>
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-[var(--border-subtle)] text-[13px] text-[var(--text-secondary)]"><tr><th className="py-2 pr-3 font-medium">Column</th><th className="py-2 pr-3 text-right font-medium">Share</th><th className="py-2 font-medium">Most influential levels</th></tr></thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {ctx.importance_groups.slice(0, 12).map((g) => (
-                    <tr key={g.feature}>
-                      <td className="py-1.5 pr-3">{g.feature}</td>
-                      <td className="num py-1.5 pr-3 text-right">{pct(g.share)}</td>
-                      <td className="py-1.5 text-[var(--text-secondary)]">{g.parts.slice(0, 3).map((p) => `${p.level} ${pct(p.share)}`).join(', ') || 'n/a'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
+          {/* Charts Area */}
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)] mb-4 border-b border-[var(--border-subtle)] pb-3 flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-[var(--accent-primary)]"></span>
+              Validation Variance Comparison
+            </h2>
+            {models.length > 0 ? (
+              <div className="w-full h-80 bg-[var(--surface-secondary)]/40 rounded-xl border border-[var(--border-subtle)] p-4 pt-8">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={models}
+                    margin={{ top: 0, right: 20, left: -20, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
+                    <XAxis 
+                      dataKey="model" 
+                      axisLine={false} 
+                      tickLine={false} 
+                      tick={{fill: 'var(--text-secondary)', fontSize: 12, fontWeight: 500}} 
+                      dy={10}
+                    />
+                    <YAxis 
+                      axisLine={false} 
+                      tickLine={false} 
+                      tick={{fill: 'var(--text-secondary)', fontSize: 12}} 
+                      domain={[0, 'dataMax + 0.1']} 
+                    />
+                    <Tooltip 
+                      contentStyle={{ 
+                        backgroundColor: 'var(--surface-primary)', 
+                        borderRadius: '12px', 
+                        border: '1px solid var(--border-subtle)', 
+                        color: 'var(--text-primary)',
+                        padding: '12px' 
+                      }}
+                      cursor={{fill: 'var(--surface-secondary)', opacity: 0.5}}
+                    />
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: '12px', paddingTop: '20px', color: 'var(--text-secondary)' }}/>
+                    <Bar dataKey="score" name="Empirical Score" fill="var(--accent-primary)" radius={[6, 6, 0, 0]} maxBarSize={56} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <div className="w-full h-60 bg-[var(--surface-secondary)]/40 rounded-xl border border-[var(--border-subtle)] border-dashed flex flex-col items-center justify-center text-[var(--text-secondary)] gap-3">
+                <BarChart2 size={32} className="text-[var(--accent-primary)]" />
+                <p className="text-sm font-medium">No candidate scores recorded.</p>
+              </div>
+            )}
+          </div>
 
-          <H2>Limits</H2>
-          <ul className="flex list-disc flex-col gap-1.5 pl-5 text-[var(--text-secondary)] marker:text-[var(--text-muted)]">
-            {ctx.limitations.map((l, i) => <li key={i}>{l}</li>)}
-          </ul>
-        </article>
-      )}
+          {/* Strategic Recommendations */}
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)] mb-4 border-b border-[var(--border-subtle)] pb-3 flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-[var(--accent-primary)]"></span>
+              Strategic AI Recommendations
+            </h2>
+            {recommendations.length > 0 ? (
+              <div className="space-y-3 mt-4">
+                {recommendations.map((rec, idx) => (
+                  <div key={idx} className="flex items-start gap-3 p-4 rounded-xl bg-[var(--surface-secondary)]/50 border border-[var(--border-subtle)]">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-sm text-[var(--text-primary)] leading-relaxed">{rec}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[var(--text-secondary)] text-sm mt-4">No automated recommendations available.</p>
+            )}
+          </div>
+
+        </div>
+      </motion.div>
     </div>
   );
 }

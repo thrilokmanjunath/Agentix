@@ -1,8 +1,8 @@
 "use client";
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { History, Clock, Cpu, FlaskConical, TrendingUp, Loader2, Database } from 'lucide-react';
-import { usePlatformStore, displayDatasetName } from '@/store/platformStore';
+import { History, Clock, Cpu, FlaskConical, TrendingUp, Loader2, Sparkles, Database } from 'lucide-react';
+import { usePlatformStore } from '@/store/platformStore';
 import Link from 'next/link';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -33,8 +33,14 @@ export default function HistoryPage() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-6">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-            History
+          <div className="flex items-center gap-2 mb-2">
+            <Badge variant="teal">
+              <Sparkles className="w-3 h-3 mr-1" />
+              AUDIT TRAILS & PROVENANCE
+            </Badge>
+          </div>
+          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-[var(--text-primary)]">
+            Institutional Execution History
           </h1>
           <p className="text-[var(--text-secondary)] text-sm mt-1">
             Chronological audit log of model training runs, dataset transformations, and system events.
@@ -72,7 +78,7 @@ export default function HistoryPage() {
             <motion.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] overflow-hidden"
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] shadow-md overflow-hidden"
             >
               <div className="p-5 border-b border-[var(--border-subtle)] flex items-center justify-between">
                 <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
@@ -88,14 +94,14 @@ export default function HistoryPage() {
                         <Cpu size={18} />
                       </div>
                       <div>
-                        <p className="font-semibold text-[var(--text-primary)] text-sm">{displayDatasetName(run.dataset_name || run.dataset || run.name) || `Run ${i + 1}`}</p>
+                        <p className="font-semibold text-[var(--text-primary)] text-sm">{run.dataset_name || run.dataset || run.name || `Experiment #${i + 1}`}</p>
                         <p className="text-xs text-[var(--text-secondary)] font-mono mt-0.5">{run.best_model || run.model || run.algorithm || 'Pipeline Run'} &bull; {run.status || 'recorded'} &bull; {run.created_at ? new Date(run.created_at).toLocaleDateString() : 'Recent'}</p>
                       </div>
                     </div>
                     {(typeof run.accuracy === 'number' || run.score !== undefined) && (
                       <div className="flex items-center gap-2 bg-[var(--surface-secondary)] px-3 py-1.5 rounded-lg border border-[var(--border-subtle)]">
-                        <TrendingUp size={14} className="text-[var(--success)]" />
-                        <span className="text-xs font-mono font-bold text-[var(--success)]">
+                        <TrendingUp size={14} className="text-emerald-500" />
+                        <span className="text-xs font-mono font-bold text-emerald-500">
                           {typeof (run.accuracy ?? run.score) === 'number' ? Number(run.accuracy ?? run.score).toFixed(4) : (run.accuracy ?? run.score)}
                         </span>
                       </div>
@@ -112,7 +118,7 @@ export default function HistoryPage() {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.1 }}
-              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] overflow-hidden"
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] shadow-md overflow-hidden"
             >
               <div className="p-5 border-b border-[var(--border-subtle)] flex items-center justify-between">
                 <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">

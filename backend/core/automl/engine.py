@@ -150,17 +150,10 @@ class AutoMLEngine:
         artifact_path: Optional[str] = None
 
         if successful_models:
-            # Choose the winner on the cross-validated score from the training
-            # split, not on the hold-out score: picking by the test split and then
-            # reporting that same split as the estimate is optimistically biased.
-            # The hold-out score breaks ties and covers candidates without CV.
-            def _selection_key(x):
-                fallback = -9999.0 if higher_is_better else 9999.0
-                cv = x.cv_mean if x.cv_mean is not None else x.primary_metric_value
-                hold = x.primary_metric_value
-                return (cv if cv is not None else fallback, hold if hold is not None else fallback)
-
-            successful_models.sort(key=_selection_key, reverse=higher_is_better)
+            successful_models.sort(
+                key=lambda x: x.primary_metric_value if x.primary_metric_value is not None else (-9999.0 if higher_is_better else 9999.0),
+                reverse=higher_is_better,
+            )
             best_cand = successful_models[0]
             best_cand.is_best = True
             best_model_name = best_cand.algorithm_name
@@ -217,12 +210,6 @@ class AutoMLEngine:
             best_model_name = "No model successfully trained"
             best_score = 0.0
 
-        # Store candidates in ranked order (successful first, best first) so
-        # every consumer sees the same order as the winner selection above.
-        if successful_models:
-            order = {id(m): i for i, m in enumerate(successful_models)}
-            leaderboard.sort(key=lambda m: (0, order[id(m)]) if id(m) in order else (1, 0))
-
         total_exec_time = round(time.time() - start_time, 2)
         y_test_list = split.y_test.tolist() if split.y_test is not None and hasattr(split.y_test, "tolist") else None
         y_pred_list = (
@@ -238,7 +225,6 @@ class AutoMLEngine:
             rows=profile.n_rows,
             cols=profile.n_features,
             features=split.feature_names,
-            raw_columns=list(split.raw_columns or []),
             best_model=best_model_name,
             best_algorithm_id=best_algorithm_id,
             best_score=best_score,
@@ -461,7 +447,7 @@ class AutoMLEngine:
             return {}
         norm = arr / total
         mapped = {name: round(float(val), 4) for name, val in zip(feature_names, norm) if float(val) > 0.0}
-        return dict(sorted(mapped.items(), key=lambda kv: kv[1], reverse=True)[:25])
+        return dict(sorted(mapped.items(), key=lambda kv: kv[1], reverse=True)[:10])
 
     def _compute_shap_importances(
         self,
@@ -486,7 +472,7 @@ class AutoMLEngine:
         try:
             import shap
 
-            sample_x = X_test[: min(len(X_test), 300)]
+            sample_x = X_test[: min(len(X_test), 100)]
             bg_x = X_train[: min(len(X_train), 100)] if X_train is not None and len(X_train) > 0 else sample_x
 
             cls_name = type(model).__name__

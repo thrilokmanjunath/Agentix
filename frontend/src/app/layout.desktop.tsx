@@ -1,15 +1,17 @@
 import type { Metadata } from "next";
-import { plexMono, plexSans } from "./fonts";
+import { Inter, Space_Grotesk } from "next/font/google";
 import "./globals.css";
 import { ReactQueryProvider } from "@/components/providers/ReactQueryProvider";
 import { AuthProvider } from "@/components/providers/DesktopAuthProvider";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
 
+const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
+const spaceGrotesk = Space_Grotesk({ subsets: ["latin"], variable: "--font-heading" });
 
 export const metadata: Metadata = {
-  title: "Agentix: local data science and AI",
+  title: "Agentix • AI & Document Intelligence Platform",
   description:
-    "Profile, model and explain your data on your own computer, with a local AI assistant.",
+    "Secure local-first AI, Multimodal Vision, PaddleOCR Document Intelligence, and AutoML unified in one native platform.",
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [
@@ -29,11 +31,11 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      data-theme="light"
-      className={`${plexSans.variable} ${plexMono.variable}`}
+      data-theme="alabaster"
+      className={`${inter.variable} ${spaceGrotesk.variable}`}
       suppressHydrationWarning
     >
-      <body className="antialiased font-sans bg-[var(--background)] text-[var(--text-primary)] min-h-screen w-full overflow-x-hidden selection:bg-[var(--accent-soft)]">
+      <body className="antialiased font-sans bg-[var(--background)] text-[var(--text-primary)] min-h-screen w-full overflow-x-hidden selection:bg-[var(--accent-soft)] selection:text-[var(--accent-primary)]">
         <ThemeProvider>
           <AuthProvider>
             <ReactQueryProvider>{children}</ReactQueryProvider>

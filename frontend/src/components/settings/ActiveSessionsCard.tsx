@@ -77,12 +77,12 @@ export function ActiveSessionsCard() {
   const getDeviceIcon = (deviceType?: string) => {
     const dt = deviceType?.toLowerCase() || "";
     if (dt.includes("mobile") || dt.includes("phone")) {
-      return <Smartphone size={16} className="text-[var(--accent-primary)]" />;
+      return <Smartphone size={16} className="text-teal-500" />;
     }
     if (dt.includes("mac") || dt.includes("windows") || dt.includes("desktop")) {
-      return <Laptop size={16} className="text-[var(--accent-primary)]" />;
+      return <Laptop size={16} className="text-teal-500" />;
     }
-    return <Globe size={16} className="text-[var(--accent-primary)]" />;
+    return <Globe size={16} className="text-teal-500" />;
   };
 
   return (
@@ -90,7 +90,7 @@ export function ActiveSessionsCard() {
       <CardHeader>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft-alpha)] border border-[var(--accent-primary)]/30 flex items-center justify-center text-[var(--accent-primary)]">
+            <div className="w-8 h-8 rounded-lg bg-teal-500/10 border border-teal-500/30 flex items-center justify-center text-teal-600 dark:text-teal-400">
               <Shield size={18} />
             </div>
             <div>
@@ -116,7 +116,7 @@ export function ActiveSessionsCard() {
                 type="button"
                 onClick={handleRevokeAllOthers}
                 disabled={revokingAll}
-                className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-[var(--danger)]/30 text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
               >
                 {revokingAll ? <Loader2 size={12} className="animate-spin" /> : <LogOut size={12} />}
                 Revoke Others
@@ -128,7 +128,7 @@ export function ActiveSessionsCard() {
 
       <CardContent className="space-y-3 text-xs">
         {errorMessage && (
-          <div className="bg-[var(--danger-soft)] border border-[var(--danger)]/30 text-[var(--danger)] px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+          <div className="bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
             <AlertCircle size={15} className="shrink-0" />
             <span>{errorMessage}</span>
           </div>
@@ -136,7 +136,7 @@ export function ActiveSessionsCard() {
 
         {isLoading ? (
           <div className="p-8 flex flex-col items-center justify-center text-center space-y-2">
-            <Loader2 size={20} className="animate-spin text-[var(--accent-primary)]" />
+            <Loader2 size={20} className="animate-spin text-teal-500" />
             <span className="text-xs text-[var(--text-secondary)]">Enumerating authenticated sessions...</span>
           </div>
         ) : sessions.length === 0 ? (
@@ -158,7 +158,7 @@ export function ActiveSessionsCard() {
                     <div className="font-semibold text-[var(--text-primary)] flex items-center gap-2">
                       <span>{sess.device_type || "Web Browser"}</span>
                       {idx === 0 && (
-                        <span className="text-[10px] bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border border-[var(--accent-primary)]/30 font-bold px-1.5 py-0.2 rounded">
+                        <span className="text-[10px] bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/30 font-bold px-1.5 py-0.2 rounded">
                           Current
                         </span>
                       )}
@@ -180,7 +180,7 @@ export function ActiveSessionsCard() {
                     type="button"
                     onClick={() => handleRevoke(sess.id)}
                     disabled={revokingId === sess.id}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--danger)] hover:border-[var(--danger)]/30 transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1"
+                    className="px-2.5 py-1 text-xs rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-red-500 hover:border-red-500/30 transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1"
                   >
                     {revokingId === sess.id ? <Loader2 size={12} className="animate-spin" /> : "Revoke"}
                   </button>

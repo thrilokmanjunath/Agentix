@@ -61,7 +61,7 @@ export default function PromptManagerPage() {
           >
             <div className="flex items-center justify-between">
               <FileText size={16} className="text-[var(--text-primary)]" />
-              <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[var(--success)]">
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
                 <ShieldCheck size={12} /> Active
               </span>
             </div>

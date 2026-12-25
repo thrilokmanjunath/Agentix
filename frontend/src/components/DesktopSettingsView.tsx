@@ -83,10 +83,10 @@ export default function DesktopSettingsView() {
   return (
     <div className="space-y-6">
       {/* Top Banner */}
-      <div className="p-6 rounded-2xl bg-[var(--warning)]/60 dark:bg-stone-900 border border-[var(--warning)]/80 dark:border-stone-800 flex items-start justify-between">
+      <div className="p-6 rounded-2xl bg-amber-50/60 dark:bg-stone-900 border border-amber-200/80 dark:border-stone-800 flex items-start justify-between">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <span className="p-2 rounded-xl bg-[var(--warning-soft)] text-[var(--warning)]">
+            <span className="p-2 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400">
               <Monitor className="w-5 h-5" />
             </span>
             <h3 className="font-semibold text-stone-900 dark:text-stone-100 text-lg">
@@ -103,8 +103,8 @@ export default function DesktopSettingsView() {
           <span
             className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold ${
               healthStatus === 'healthy'
-                ? 'bg-[var(--success-soft)] text-[var(--success)] '
-                : 'bg-[var(--warning-soft)] text-[var(--warning)] '
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400'
+                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400'
             }`}
           >
             <span className="w-2 h-2 rounded-full bg-current" />
@@ -124,9 +124,9 @@ export default function DesktopSettingsView() {
       {/* Grid of properties */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Backend Supervisor Panel */}
-        <div className="p-5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
+        <div className="p-5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4 shadow-sm">
           <div className="flex items-center gap-2 text-stone-900 dark:text-stone-100 font-medium">
-            <Server className="w-4 h-4 text-[var(--warning)]" />
+            <Server className="w-4 h-4 text-amber-600" />
             <h4>Backend Core Supervisor</h4>
           </div>
 
@@ -169,7 +169,7 @@ export default function DesktopSettingsView() {
                       className="p-1 hover:text-stone-900 text-stone-400 transition"
                       title="Copy Token"
                     >
-                      {copiedToken ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedToken ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                     </button>
                   </>
                 )}
@@ -186,9 +186,9 @@ export default function DesktopSettingsView() {
         </div>
 
         {/* Local AI Engine Panel */}
-        <div className="p-5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4">
+        <div className="p-5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4 shadow-sm">
           <div className="flex items-center gap-2 text-stone-900 dark:text-stone-100 font-medium">
-            <Cpu className="w-4 h-4 text-[var(--warning)]" />
+            <Cpu className="w-4 h-4 text-amber-600" />
             <h4>Local Inference Link (Ollama)</h4>
           </div>
 
@@ -203,7 +203,7 @@ export default function DesktopSettingsView() {
               <span
                 className={`font-semibold text-xs px-2 py-0.5 rounded-full ${
                   ollamaStatus.online
-                    ? 'bg-[var(--success-soft)] text-[var(--success)] '
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-400'
                     : 'bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-400'
                 }`}
               >
@@ -218,7 +218,7 @@ export default function DesktopSettingsView() {
                   {ollamaStatus.models.map((m) => (
                     <span
                       key={m}
-                      className="px-2 py-0.5 rounded bg-[var(--warning-soft)] dark:bg-stone-800 text-[var(--warning)] text-xs font-mono border border-[var(--warning)]/50 dark:border-stone-700"
+                      className="px-2 py-0.5 rounded bg-amber-50 dark:bg-stone-800 text-amber-900 dark:text-amber-200 text-xs font-mono border border-amber-200/50 dark:border-stone-700"
                     >
                       {m}
                     </span>
@@ -232,10 +232,10 @@ export default function DesktopSettingsView() {
         </div>
 
         {/* Local Storage Roots */}
-        <div className="p-5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4 md:col-span-2">
+        <div className="p-5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 space-y-4 shadow-sm md:col-span-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-stone-900 dark:text-stone-100 font-medium">
-              <HardDrive className="w-4 h-4 text-[var(--warning)]" />
+              <HardDrive className="w-4 h-4 text-amber-600" />
               <h4>Local Data & Storage Root</h4>
             </div>
             {isDesktop && (

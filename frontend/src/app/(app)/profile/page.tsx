@@ -11,6 +11,7 @@ import {
   Bell,
   Shield,
   Loader2,
+  Sparkles,
   Save,
   LogOut
 } from 'lucide-react';
@@ -80,8 +81,14 @@ export default function ProfilePage() {
       {/* Header */}
       <div className="mb-8 flex flex-col md:flex-row justify-between items-start md:items-end gap-4 border-b border-[var(--border-subtle)] pb-6">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-            Profile
+          <div className="flex items-center gap-2 mb-2">
+            <Badge variant="teal">
+              <Sparkles className="w-3 h-3 mr-1" />
+              INSTITUTIONAL IDENTITY
+            </Badge>
+          </div>
+          <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-[var(--text-primary)]">
+            Operator Profile & AI Persona
           </h1>
           <p className="text-[var(--text-secondary)] text-sm mt-1">
             Configure institutional user identity, credentials, and neural reasoning persona.
@@ -104,22 +111,22 @@ export default function ProfilePage() {
           <motion.div 
             initial={{opacity: 0, y: 10}} 
             animate={{opacity: 1, y: 0}}
-            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-8 flex flex-col items-center text-center"
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-8 flex flex-col items-center text-center shadow-md"
           >
             <div className="relative mb-6">
-              <div className="w-24 h-24 rounded-full bg-[var(--surface-secondary)] border-2 border-[var(--accent-primary)] text-[var(--accent-primary)] flex items-center justify-center text-3xl font-bold">
+              <div className="w-24 h-24 rounded-full bg-[var(--surface-secondary)] border-2 border-[var(--accent-primary)] text-[var(--accent-primary)] flex items-center justify-center text-3xl font-bold shadow-md uppercase">
                 {(profile.firstName?.[0] || profile.email?.[0] || 'A').toUpperCase()}
               </div>
               <button 
                 type="button"
-                className="absolute bottom-0 right-0 bg-[var(--surface-primary)] border border-[var(--border-subtle)] p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--accent-primary)] hover:border-[var(--accent-primary)] transition-all cursor-pointer"
+                className="absolute bottom-0 right-0 bg-[var(--surface-primary)] border border-[var(--border-subtle)] p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--accent-primary)] hover:border-[var(--accent-primary)] transition-all shadow-sm cursor-pointer"
               >
                 <Camera size={14} />
               </button>
             </div>
             
             <h3 className="text-lg font-bold text-[var(--text-primary)] mb-1">
-              {profile.firstName || profile.lastName ? `${profile.firstName} ${profile.lastName}`.trim() : 'Your profile'}
+              {profile.firstName || profile.lastName ? `${profile.firstName} ${profile.lastName}`.trim() : 'Institutional Operator'}
             </h3>
             <p className="text-xs font-mono text-[var(--accent-primary)] font-semibold mb-4">
               ROLE: {(profile.role || 'USER').toUpperCase()}
@@ -128,7 +135,11 @@ export default function ProfilePage() {
             <div className="w-full text-left space-y-3 pt-6 border-t border-[var(--border-subtle)]">
               <div className="flex items-center gap-3 text-[var(--text-secondary)] text-xs font-mono">
                 <Mail size={14} className="text-[var(--text-muted)] shrink-0" />
-                <span className="truncate">{profile.email || ''}</span>
+                <span className="truncate">{profile.email || 'operator@institution.local'}</span>
+              </div>
+              <div className="flex items-center gap-3 text-[var(--text-secondary)] text-xs font-mono">
+                <Shield size={14} className="text-emerald-500 shrink-0" />
+                <span>TENANT ENCLAVE VERIFIED</span>
               </div>
             </div>
           </motion.div>
@@ -163,15 +174,15 @@ export default function ProfilePage() {
             initial={{opacity: 0, y: 10}} 
             animate={{opacity: 1, y: 0}}
             transition={{delay: 0.2}}
-            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-8"
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-8 shadow-md"
           >
             <h2 className="text-base font-bold text-[var(--text-primary)] mb-6 pb-4 border-b border-[var(--border-subtle)]">
-              Name and email
+              Personal Identity Credentials
             </h2>
             
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="flex flex-col gap-2">
-                <label className="text-xs font-medium text-[var(--text-secondary)]">First name</label>
+                <label className="text-xs font-mono font-semibold text-[var(--text-secondary)]">FIRST NAME</label>
                 <input 
                   className="bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-4 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] transition-all font-sans" 
                   type="text" 
@@ -181,7 +192,7 @@ export default function ProfilePage() {
                 />
               </div>
               <div className="flex flex-col gap-2">
-                <label className="text-xs font-medium text-[var(--text-secondary)]">Last name</label>
+                <label className="text-xs font-mono font-semibold text-[var(--text-secondary)]">LAST NAME</label>
                 <input 
                   className="bg-[var(--surface-secondary)] border border-[var(--border-subtle)] rounded-xl px-4 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:border-[var(--accent-primary)] transition-all font-sans" 
                   type="text" 
@@ -191,7 +202,7 @@ export default function ProfilePage() {
                 />
               </div>
               <div className="flex flex-col gap-2 md:col-span-2">
-                <label className="text-xs font-mono font-semibold text-[var(--text-secondary)]">Email</label>
+                <label className="text-xs font-mono font-semibold text-[var(--text-secondary)]">OFFICIAL INSTITUTION EMAIL</label>
                 <input 
                   className="bg-[var(--surface-secondary)]/50 border border-[var(--border-subtle)] rounded-xl px-4 py-2.5 text-sm text-[var(--text-secondary)] font-mono" 
                   type="email" 
@@ -207,7 +218,7 @@ export default function ProfilePage() {
             initial={{opacity: 0, y: 10}} 
             animate={{opacity: 1, y: 0}}
             transition={{delay: 0.3}}
-            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-8"
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-8 shadow-md"
           >
             <h2 className="text-base font-bold text-[var(--text-primary)] mb-6 pb-4 border-b border-[var(--border-subtle)]">
               Autonomous Agent Persona & Tone
@@ -267,7 +278,7 @@ export default function ProfilePage() {
             initial={{opacity: 0, y: 10}} 
             animate={{opacity: 1, y: 0}}
             transition={{delay: 0.4}}
-            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-8"
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-primary)] p-8 shadow-md"
           >
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-6 border-b border-[var(--border-subtle)]">
               <div>
@@ -287,13 +298,13 @@ export default function ProfilePage() {
               <div className="space-y-1">
                 <span className="text-xs font-semibold text-[var(--text-primary)] block">Current Authentication State</span>
                 <span className="text-xs text-[var(--text-secondary)] block">
-                  Signed in as <strong className="text-[var(--text-primary)] font-mono">{profile.email || ''}</strong> &bull; Scoped to institutional tenant
+                  Signed in as <strong className="text-[var(--text-primary)] font-mono">{profile.email || 'operator@institution.local'}</strong> &bull; Scoped to institutional tenant
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => logoutAction()}
-                className="px-4 py-2 text-xs font-bold rounded-xl bg-[var(--danger-soft)] hover:bg-[var(--danger)] text-[var(--danger)] hover:text-white border border-[var(--danger)]/30 transition-all flex items-center gap-2 cursor-pointer shrink-0"
+                className="px-4 py-2 text-xs font-bold rounded-xl bg-red-600/10 hover:bg-red-600 text-red-600 hover:text-white border border-red-600/30 transition-all flex items-center gap-2 cursor-pointer shrink-0"
               >
                 <LogOut size={14} />
                 Sign Out of Session

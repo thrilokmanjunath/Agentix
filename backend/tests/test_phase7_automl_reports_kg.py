@@ -132,7 +132,7 @@ def test_automl_run_predict_reports_export_kg_and_dataset_crud(monkeypatch, tmp_
         assert preds[1] == "Decline"
 
         # 4. Executive Report export (PDF, Markdown, JSON, CSV)
-        for fmt, header_check in [("pdf", b"%PDF-"), ("markdown", b"# Agentix"), ("json", b"iris_synth"), ("csv", b"rank,model,algorithm_id")]:
+        for fmt, header_check in [("pdf", b"%PDF-"), ("markdown", b"# Agentix"), ("json", b"iris_synth"), ("csv", b"Rank,Model")]:
             rep_r = client.post("/api/v1/platform/reports/export", json={"dataset_name": "iris_synth.csv", "format": fmt})
             assert rep_r.status_code == 200, rep_r.text
             assert header_check in rep_r.content[:200]

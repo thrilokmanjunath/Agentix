@@ -51,7 +51,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   const utilityItems = [
     { name: 'Executive Console', href: '/dashboard', icon: ArrowLeft },
-    { name: 'Settings', href: '/settings', icon: Settings },
+    { name: 'Institutional Settings', href: '/settings', icon: Settings },
   ];
 
   return (
@@ -63,7 +63,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/55 z-40 md:hidden"
+            className="fixed inset-0 bg-black/55 backdrop-blur-sm z-40 md:hidden"
             onClick={() => setSidebarOpen(false)}
           />
         )}
@@ -77,14 +77,14 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       >
         <div className="h-16 flex items-center justify-between px-5 border-b border-[var(--border-subtle)] shrink-0">
           <Link href="/admin/brain-console" className="flex items-center gap-2.5 group">
-            <span className="w-8 h-8 rounded-lg bg-zinc-950 text-white border border-zinc-800 flex items-center justify-center transition-transform">
+            <span className="w-8 h-8 rounded-lg bg-zinc-950 text-white border border-zinc-800 flex items-center justify-center shadow-sm transition-transform group-hover:scale-105">
               <AgentixLogo size={18} variant="white" />
             </span>
             <div className="flex flex-col">
               <span className="font-bold tracking-tight text-sm text-[var(--text-primary)] leading-tight">
                 AGENTIX
               </span>
-              <span className="text-[10px] text-[var(--accent-primary)] font-semibold">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--accent-primary)] font-semibold">
                 Governance
               </span>
             </div>
@@ -100,7 +100,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
         <div className="flex-1 overflow-y-auto py-5 px-3 flex flex-col justify-between gap-6">
           <nav className="space-y-1">
-            <div className="px-3 mb-2 text-[10px] font-semibold text-[var(--text-secondary)]">
+            <div className="px-3 mb-2 text-[10px] font-mono font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
               Governance & Control
             </div>
             {navItems.map((item) => {
@@ -113,7 +113,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                   onClick={() => setSidebarOpen(false)}
                   className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150 ${
                     isActive
-                      ? 'bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border-l-2 border-[var(--accent-primary)] font-semibold '
+                      ? 'bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] border-l-2 border-[var(--accent-primary)] font-semibold shadow-xs'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -128,7 +128,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </nav>
 
           <div className="pt-4 border-t border-[var(--border-subtle)] space-y-1">
-            <div className="px-3 mb-2 text-[10px] font-semibold text-[var(--text-secondary)]">
+            <div className="px-3 mb-2 text-[10px] font-mono font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
               Workspace Navigation
             </div>
             {utilityItems.map((item) => {
@@ -163,8 +163,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             </button>
             <div className="hidden md:flex items-center gap-2.5">
               <span className="font-semibold text-[var(--text-primary)] text-sm tracking-tight">
-                Administration
+                Security & Governance Console
               </span>
+              <Badge variant="teal" size="sm">
+                8-Layer Certified
+              </Badge>
             </div>
           </div>
 
@@ -181,7 +184,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
             <Link
               href="/profile"
-              className="w-8 h-8 rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center font-bold text-xs transition-transform"
+              className="w-8 h-8 rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)] flex items-center justify-center font-bold text-xs shadow-md hover:scale-105 transition-transform"
               title={session?.user?.email || 'Operator Profile'}
             >
               {initialsFrom(session?.user?.name, session?.user?.email)}

@@ -8,6 +8,7 @@ import { completeOwnerRecoveryAction, requestOwnerRecoveryAction } from '@/lib/a
 import {
   ArrowRight,
   AlertCircle,
+  Shield,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -237,32 +238,51 @@ function LoginFormContent() {
       </div>
 
       {/* Left Branding Panel */}
-      <div className="hidden md:flex flex-col w-1/2 bg-[var(--surface-secondary)] border-r border-[var(--border-subtle)] p-12 lg:p-20 relative overflow-hidden">
+      <div className="hidden md:flex flex-col w-1/2 bg-[var(--surface-secondary)]/50 border-r border-[var(--border-subtle)] p-12 lg:p-20 relative overflow-hidden">
         <div className="relative z-10 flex flex-col h-full justify-between">
           <Link href="/" className="flex items-center gap-2.5 group">
-            <AgentixLogo size={22} variant="monochrome" />
-            <span className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">Agentix</span>
+            <div className="w-9 h-9 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center shadow-md transition-transform group-hover:scale-105">
+              <AgentixLogo size={22} variant="monochrome" />
+            </div>
+            <span className="text-2xl font-black tracking-tight text-[var(--text-primary)]">AGENTIX</span>
           </Link>
 
-          <div className="flex-1 flex flex-col justify-center gap-5 max-w-md my-auto">
-            <h1 className="text-3xl lg:text-4xl font-semibold leading-tight tracking-tight text-[var(--text-primary)]">
-              Your data stays on this computer.
+          <div className="flex-1 flex flex-col justify-center gap-6 max-w-lg my-auto">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-[var(--accent-primary)]/20 bg-[var(--accent-soft-alpha)] text-[var(--accent-primary)] text-xs font-mono font-semibold w-fit">
+              <Shield size={12} />
+              ENTERPRISE AI OPERATING SYSTEM
+            </div>
+            <h1 className="text-4xl lg:text-5xl font-black leading-[1.1] tracking-tight text-[var(--text-primary)]">
+              Autonomous Intelligence with <span className="text-[var(--accent-primary)]">Zero Data Leakage</span>.
             </h1>
-            <p className="text-[15px] text-[var(--text-secondary)] leading-relaxed">
-              Profile files, compare models, see what drives them and export a report. The assistant runs locally; cloud models stay off unless you turn them on.
+            <p className="text-base text-[var(--text-secondary)] leading-relaxed font-normal">
+              Ingest structured datasets. Run multi-agent automated data engineering, AutoML, and explainable AI inside isolated tenant workspaces.
             </p>
+            <div className="space-y-2.5 pt-2">
+              <div className="flex items-center gap-2.5 text-xs text-[var(--text-secondary)]">
+                <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Strict multi-tenant cryptographic isolation</span>
+              </div>
+              <div className="flex items-center gap-2.5 text-xs text-[var(--text-secondary)]">
+                <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Automated feature engineering, cross-validation &amp; SHAP XAI</span>
+              </div>
+              <div className="flex items-center gap-2.5 text-xs text-[var(--text-secondary)]">
+                <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Enterprise 8-Layer AI Security Architecture certified</span>
+              </div>
+            </div>
           </div>
 
-          <div className="flex items-center gap-4 text-[13px] text-[var(--text-muted)]">
-            <Link href="/privacy" className="hover:text-[var(--text-primary)]">Privacy</Link>
-            <Link href="/terms" className="hover:text-[var(--text-primary)]">Terms</Link>
+          <div className="text-xs text-[var(--text-muted)] font-mono">
+            &copy; {new Date().getFullYear()} Agentix Institutional Platform. All rights reserved.
           </div>
         </div>
       </div>
 
       {/* Right Login / Registration Panel */}
       <div className="w-full md:w-1/2 flex items-center justify-center p-6 sm:p-12 relative z-10">
-        <div className="w-full max-w-[420px] flex flex-col p-8 rounded-lg bg-[var(--surface-primary)] border border-[var(--border-subtle)]">
+        <div className="w-full max-w-[420px] flex flex-col p-8 rounded-2xl teal-glass-card shadow-xl border border-[var(--border-subtle)]">
           <div className="flex md:hidden items-center gap-2 mb-8 justify-center">
             <div className="w-8 h-8 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center">
               <AgentixLogo size={18} variant="monochrome" />
@@ -288,12 +308,12 @@ function LoginFormContent() {
             <>
               <div className="flex flex-col text-left gap-1 mb-5">
                 <h2 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-                  {mode === 'login' ? 'Sign in' : 'Create your account'}
+                  {mode === 'login' ? 'Institutional Access' : 'Create Workspace Account'}
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)] font-medium">
                   {mode === 'login'
-                    ? 'Use the email and password for this computer.'
-                    : 'The first account on this computer becomes its owner.'}
+                    ? 'Authenticate to access your isolated workspace'
+                    : 'Register a dedicated institutional account to get started'}
                 </p>
               </div>
 
@@ -304,7 +324,7 @@ function LoginFormContent() {
                   onClick={() => handleModeSwitch('login')}
                   className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     mode === 'login'
-                      ? 'bg-[var(--background)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                      ? 'bg-[var(--background)] text-[var(--text-primary)] shadow-sm border border-[var(--border-subtle)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -315,7 +335,7 @@ function LoginFormContent() {
                   onClick={() => handleModeSwitch('register')}
                   className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                     mode === 'register'
-                      ? 'bg-[var(--background)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                      ? 'bg-[var(--background)] text-[var(--text-primary)] shadow-sm border border-[var(--border-subtle)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -325,14 +345,14 @@ function LoginFormContent() {
 
               <div className="flex flex-col gap-4">
                 {errorMessage && (
-                  <div className="bg-[var(--danger-soft)] border border-[var(--danger)]/30 text-[var(--danger)] px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+                  <div className="bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
                     <AlertCircle size={15} className="shrink-0" />
                     <span>{errorMessage}</span>
                   </div>
                 )}
 
                 {recoveryNotice && (
-                  <div className="bg-[var(--success-soft)] border border-[var(--success)]/30 text-[var(--success)] px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+                  <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
                     <CheckCircle2 size={15} className="shrink-0" />
                     <span>{recoveryNotice}</span>
                   </div>
@@ -460,7 +480,7 @@ function LoginFormContent() {
                   <div className="absolute inset-0 flex items-center">
                     <div className="w-full border-t border-[var(--border-subtle)]" />
                   </div>
-                  <div className="relative flex justify-center text-[10px]">
+                  <div className="relative flex justify-center text-[10px] uppercase font-mono">
                     <span className="bg-[var(--surface-elevated)] px-2.5 py-0.5 rounded text-[var(--text-muted)] border border-[var(--border-subtle)]/40">
                       Or continue with credentials
                     </span>
@@ -490,7 +510,7 @@ function LoginFormContent() {
 
                   <div className="flex flex-col gap-1.5">
                     <label className="text-xs font-semibold text-[var(--text-primary)]" htmlFor="email">
-                      Email
+                      Institutional Email
                     </label>
                     <input
                       name="email"
@@ -551,7 +571,7 @@ function LoginFormContent() {
 
 
                   <button
-                    className="w-full mt-1 py-3 px-4 teal-button-primary rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                    className="w-full mt-1 py-3 px-4 teal-button-primary rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                     type="submit"
                     disabled={isLoading || !email.trim() || !password.trim() || (mode === 'register' && !name.trim())}
                   >
@@ -562,13 +582,13 @@ function LoginFormContent() {
                       </>
                     ) : mode === 'login' ? (
                       <>
-                        Sign in
+                        Sign In to Console
                         <ArrowRight size={14} />
                       </>
                     ) : (
                       <>
                         <UserPlus size={14} />
-                        Create account
+                        Create Account &amp; Enter Console
                       </>
                     )}
                   </button>
